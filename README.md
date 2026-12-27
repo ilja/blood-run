@@ -1,8 +1,20 @@
-# Blood Run
+<p align="center">
+  <img src="docs/logo.png" alt="Blood Run" width="768">
+</p>
 
-A vertical shooter written in Blood for macOS (Apple silicon).
+<p align="center">
+  A vertical shooter written in pure <a href="https://github.com/anomalyco/blood">Blood</a> — all art, music, and sound effects are generated in code.
+</p>
 
-## Requirements
+<p align="center">
+  <strong><a href="https://ilja.github.io/blood-run/">▶ Play in your browser (WebAssembly)</a></strong>
+</p>
+
+<p align="center">
+  <img src="docs/screenshot.png" alt="Blood Run gameplay screenshot" width="768">
+</p>
+
+## Requirements (native macOS build)
 
 - macOS on Apple silicon
 - Blood `0.0.24`
@@ -14,9 +26,13 @@ A vertical shooter written in Blood for macOS (Apple silicon).
 # Run directly
 blood run --release
 
-# Build standalone binary
+# Build standalone macOS binary
 blood build -o blood-run
 ./blood-run
+
+# Build WebAssembly bundle (web/blood-run.wasm)
+./web/build.sh
+python3 -m http.server 8080 --directory web
 
 # Run tests
 blood test --release
@@ -24,8 +40,8 @@ blood test --release
 
 ## Notes
 
-- All art, music, and sound effects are generated in code — `blood-run` is a single standalone binary with no external asset files.
-- Settings and high scores are stored in `~/Library/Application Support/Blood Run/`.
+- All art, music, and sound effects are generated in code — `blood-run` is a single standalone binary with no external asset files, and the web build is a single `.wasm` + `index.html`.
+- On macOS, settings and high scores are stored in `~/Library/Application Support/Blood Run/`. In the browser, they are saved in `localStorage`.
 
 ## Controls
 
