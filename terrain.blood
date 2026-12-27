@@ -1,0 +1,1047 @@
+/// The city you fly over. The street level is made row by row just before it scrolls into view and kept in
+/// a ring. Buildings stand on it as real blocks: they lean away from the middle of the screen, show lit
+/// walls, and carry blood on their roofs. The same streets rot into flesh, drown, are forged into iron,
+/// freeze, and end in hell.
+namespace bloodrun
+
+/// One city block, street to street. Four fit across the ground.
+priv const BLOCK: f32 = 104.0
+priv const STREET_HALF: f32 = 12.0
+priv const GROUND_PX: i32 = 832
+priv const RING_ROWS: i32 = 640
+/// How far the ground slides sideways against the ship.
+pub const PARALLAX_PX: f32 = 16.0
+
+/// Roof sizes in world units. `Art.props` holds these six for each world in turn.
+pub const ROOF_SIZES: [(i32, i32); 6] = [(76, 76), (60, 76), (76, 54), (50, 50), (68, 68), (76, 42)]
+
+priv const NEON: [u32; 5] = [0xFF18D8F0, 0xFFFF2890, 0xFFFFA020, 0xFF7040FF, 0xFFFF3030]
+
+pub struct Terrain {
+    pub scroll: f32
+    pub cam: f32
+    /// Device rows made so far.
+    made: i32
+    px: Vec<u32>
+    /// How brightly each pixel burns.
+    heat: Vec<u8>
+    /// Blood and wreckage: colour, with its strength in the top byte. 0 is clean.
+    stain: Vec<u32>
+    prev: Vec<f32>
+    fog: Vec<u8>
+    /// How deep each row of blocks was when it was made, by row number modulo 16.
+    row_depth: Vec<f32>
+    /// The buildings in view, sorted once a step for drawing and for every drop that lands.
+    towers: Vec<Tower>
+    /// Eyeballs that landed somewhere. They are not painted into the ground, because they still look at you.
+    eyes: Vec<LostEye>
+    /// The street scenes in view, as sprites that are made anew a few times a second.
+    folk: Vec<Troupe>
+}
+
+/// A street scene and the last picture taken of it.
+priv struct Troupe { key: u32, seen: bool, age: u32, sprite: Sprite }
+
+/// A lost eye: where it lies on the ground in world units, how far the roof under it leans out (1 on the
+/// street), and its size.
+@derive(Copy)
+priv struct LostEye { gx: f32, wy: f32, lift: f32, r: f32 }
+
+/// A block standing on the ground: its middle, half size, how far its roof leans out,
+/// its look, and how far it is from the middle of the screen.
+@derive(Copy)
+priv struct Tower { gx: f32, wy: f32, hw: f32, hh: f32, rise: f32, world: u32, roof: u64, id: u32, far: i32 }
+
+priv fn make_fog() -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(65536)
+    for y in 0..256i32 {
+        let v = y.to_f32() / 256.0
+        for x in 0..256i32 {
+            let u = x.to_f32() / 256.0
+            // Blend four offset copies so the tile has no seam
+            let fx = u * 5.0
+            let fy = v * 5.0
+            let a = cloud_noise(fx + 9.0, fy + 9.0, 77, 4)
+            let b = cloud_noise(fx + 4.0, fy + 9.0, 77, 4)
+            let c = cloud_noise(fx + 9.0, fy + 4.0, 77, 4)
+            let d = cloud_noise(fx + 4.0, fy + 4.0, 77, 4)
+            let top = a + (b - a) * u
+            let low = c + (d - c) * u
+            out.push(((top + (low - top) * v) * 255.0).to_u8())
+        }
+    }
+    out
+}
+
+pub fn Terrain.new() -> Terrain {
+    let n = (GROUND_PX * RING_ROWS).to_u64()
+    Terrain {
+        scroll: 0.0, cam: 0.0, made: 0, px: Vec.filled(n, 0xFF000000), heat: Vec.filled(n, 0), stain: Vec.filled(n, 0)
+        prev: Vec.filled(GROUND_PX.to_u64(), 0.5), fog: make_fog(), row_depth: Vec.filled(16, 0.0), towers: [], eyes: [], folk: []
+    }
+}
+
+/// Fills the whole view at `depth`, for a new run.
+pub fn Terrain.reset(mut g: Terrain, depth: f32) {
+    g.scroll = 0.0
+    g.made = 0
+    g.eyes.clear()
+    g.folk.clear()
+    g.advance(0.0, depth)
+}
+
+/// Scrolls by `px` and makes the rows that come into range. `depth` 0 is the city, 1 the bleed, and so
+/// on down to hell.
+pub fn Terrain.advance(mut g: Terrain, px: f32, depth: f32) {
+    g.scroll += px
+    let want = (g.scroll * RES_F).to_i32() + PIXEL_H + 16
+    while g.made < want {
+        make_row(mut g, g.made, depth)
+        g.made += 1
+    }
+    g.towers = towers_in_view(g)
+    // Forget eyes that have scrolled away
+    let floor = g.scroll - 40.0
+    g.eyes.retain { e => e.wy > floor }
+}
+
+priv fn ramp(low: u32, mid: u32, high: u32, t: f32) -> u32 {
+    if t < 0.5 { mix_rgb(low, mid, weight(t * 2.0)) } else { mix_rgb(mid, high, weight(t * 2.0 - 1.0)) }
+}
+
+/// Distance from the middle of the nearest street along one axis.
+priv fn to_street(v: f32) -> f32 {
+    let f = std.f32.rem_euclid(v, BLOCK)
+    std.f32.min(f, BLOCK - f)
+}
+
+/// Wet asphalt, lane marks and neon lying in the puddles.
+priv fn street_pixel(x: f32, y: f32) -> u32 {
+    let sx = to_street(x)
+    let sy = to_street(y)
+    let grit = smooth_noise(x * 1.7, y * 1.7, 11)
+    let bx = std.f32.round(x / BLOCK).to_i32()
+    let by = std.f32.round(y / BLOCK).to_i32()
+    if sx < STREET_HALF || sy < STREET_HALF {
+        let wet = cloud_noise(x * 0.06, y * 0.03, 12, 3)
+        let col = mix_rgb(0xFF090C14, 0xFF1C2636, weight(grit * 0.35 + std.f32.max(wet - 0.45, 0.0) * 1.6))
+        let near = std.f32.min(if sx < STREET_HALF { sx } else { 99.0 }, if sy < STREET_HALF { sy } else { 99.0 })
+        // Each stretch of street reflects its own sign
+        let stretch = if sx < STREET_HALF { hash2(bx, (y / BLOCK).to_i32(), 13) } else { hash2((x / BLOCK).to_i32(), by, 14) }
+        // Long soft smears, strongest at the kerb under the signs
+        let along = if sx < STREET_HALF { y } else { x }
+        let across = if sx < STREET_HALF { x } else { y }
+        let streak = smooth_noise(across * 0.42, along * 0.045, 15) * (0.6 + 0.4 * smooth_noise(across * 0.9, along * 0.3, 16))
+        let lie = std.f32.max(streak - 0.34, 0.0) * 0.95 * (near / STREET_HALF)
+        if stretch % 3 == 0 { col = add_rgb(col, scale_rgb(NEON[(stretch % 5).to_u64()], weight(std.f32.min(lie, 0.36)))) }
+        let crossing = sx < STREET_HALF && sy < STREET_HALF
+        if !crossing {
+            if near < 0.6 && std.f32.rem_euclid(x + y, 12.0) < 6.0 { col = mix_rgb(col, 0xFF907040, 110) }
+            if near > STREET_HALF - 0.8 { col = mix_rgb(col, 0xFF56607A, 130) }
+            let zebra = (sx < STREET_HALF && sy < STREET_HALF + 6.0) || (sy < STREET_HALF && sx < STREET_HALF + 6.0)
+            if zebra && near < 10.0 && std.f32.rem_euclid(if sx < STREET_HALF { x } else { y }, 4.0) < 2.0 { col = mix_rgb(col, 0xFF8890A0, 90) }
+        }
+        col
+    } else {
+        // Yards between buildings: slabs, grates, rubbish and a wash of light
+        let slab = std.f32.rem_euclid(x, 8.0) < 0.5 || std.f32.rem_euclid(y, 8.0) < 0.5
+        let col = mix_rgb(0xFF0C0F16, 0xFF272D3A, weight(grit * 0.5 + 0.1))
+        if slab { col = 0xFF070910 }
+        let glow = cloud_noise(x * 0.03, y * 0.03, 17, 2)
+        let hue = NEON[(hash2((x / BLOCK).to_i32(), (y / BLOCK).to_i32(), 18) % 5).to_u64()]
+        add_rgb(col, scale_rgb(hue, weight(std.f32.max(glow - 0.5, 0.0) * 0.9)))
+    }
+}
+
+/// The floor of the foundry: riveted plate, gear tracks, and channels of violet slag where the streets were.
+/// Returns the colour and how hot it is; an odd heat burns violet.
+priv fn iron_pixel(x: f32, y: f32, street: f32) -> (u32, u8) {
+    let px = x / 13.0
+    let py = y / 13.0
+    let cx = std.f32.floor(px).to_i32()
+    let cy = std.f32.floor(py).to_i32()
+    let u = (px - cx.to_f32()) * 13.0
+    let v = (py - cy.to_f32()) * 13.0
+    let shade = hash_unit(cx, cy, 231)
+    let wear = cloud_noise(x * 0.05, y * 0.05, 232, 4)
+    let col = mix_rgb(0xFF0B0A12, 0xFF343042, weight(shade * 0.45 + wear * 0.5))
+    // Rust creeps in from the seams
+    if wear > 0.56 { col = mix_rgb(col, 0xFF5A2A20, weight((wear - 0.56) * 2.6)) }
+    let seam = u < 0.6 || v < 0.6
+    let lit_edge = u < 1.2 || v < 1.2
+    let rivet = std.f32.hypot(std.f32.min(u, 13.0 - u) - 2.2, std.f32.min(v, 13.0 - v) - 2.2)
+    if seam { col = 0xFF040308 } else if rivet < 0.8 { col = 0xFF6E6880 } else if rivet < 1.3 { col = 0xFF08070C } else if lit_edge { col = add_rgb(col, 0x00141220) }
+    if street < STREET_HALF {
+        // A road for things with treads, hazard paint on its kerbs, slag down its middle
+        col = mix_rgb(col, 0xFF0A0810, 150)
+        if std.f32.rem_euclid(x + y, 5.0) < 1.2 { col = add_rgb(col, 0x000C0A14) }
+        if street > STREET_HALF - 1.8 { col = if std.f32.rem_euclid(x - y, 6.0) < 3.0 { 0xFF6A5020 } else { 0xFF0C0A08 } }
+        let flow = 1.9 + smooth_noise(x * 0.12, y * 0.12, 233) * 1.4 - street
+        if flow > 0.0 {
+            let crust = cloud_noise(x * 0.16, y * 0.16, 234, 3)
+            let k = std.f32.min(flow * 0.7, 1.0) * (0.45 + crust * 0.8)
+            return (mix_rgb(0xFF1C0638, 0xFF7A20B0, weight(k)), (14 + (std.f32.min(k, 1.0) * 84.0).to_u8()) | 1)
+        }
+        if flow > -1.0 { col = 0xFF16101E }
+    }
+    (col, 0)
+}
+
+/// Black water with banks of mud, weed that drifts on it, and planks where the streets went under. Teal and
+/// brown: green belongs to shots.
+priv fn swamp_pixel(x: f32, y: f32, street: f32) -> u32 {
+    let warp = smooth_noise(x * 0.03, y * 0.03, 242) * 14.0
+    let land = cloud_noise((x + warp) * 0.021, (y - warp) * 0.021, 241, 4)
+    let land2 = cloud_noise((x + warp - 1.4) * 0.021, (y - warp + 1.4) * 0.021, 241, 4)
+    let slope = (land - land2) * 9.0
+    if street < STREET_HALF * 0.62 {
+        // The old road is a causeway of rotten planks, with gaps
+        let along = if to_street(x) < to_street(y) { y } else { x }
+        let plank = std.f32.floor(along / 4.4).to_i32()
+        let within = std.f32.rem_euclid(along, 4.4)
+        let gone = hash_unit(plank, std.f32.round(x / BLOCK).to_i32() * 7 + std.f32.round(y / BLOCK).to_i32(), 243)
+        if gone > 0.24 && street < STREET_HALF * (0.34 + gone * 0.26) {
+            if within < 0.7 { return 0xFF0A0706 }
+            let grain = smooth_noise(x * (if to_street(x) < to_street(y) { 0.4 } else { 2.2 }), y * (if to_street(x) < to_street(y) { 2.2 } else { 0.4 }), 244)
+            let lit: f32 = if within < 1.4 { 0.26 } else { 0.0 }
+            return mix_rgb(0xFF1C1512, 0xFF6A5644, weight(grain * 0.5 + gone * 0.22 + lit))
+        }
+    }
+    if land > 0.52 {
+        let k = std.f32.min((land - 0.52) * 4.0, 1.0)
+        let tuft = smooth_noise(x * 0.7, y * 0.5, 245)
+        let col = mix_rgb(0xFF1A1712, 0xFF4C4030, weight(k * 0.6 + slope + tuft * 0.25))
+        if tuft > 0.72 { col = mix_rgb(col, 0xFF2C5650, 150) }
+        if land < 0.536 { col = 0xFF6A6250 }
+        return col
+    }
+    // Water: a slow oily ripple, and the moon in it
+    let ripple = smooth_noise(x * 0.09 + warp * 0.3, y * 0.34, 246)
+    let col = mix_rgb(0xFF04090C, 0xFF143236, weight(ripple * 0.7 + (land - 0.3) * 1.2))
+    if ripple > 0.83 { col = mix_rgb(col, 0xFF5C94A0, weight((ripple - 0.83) * 3.2)) }
+    let weed = cloud_noise(x * 0.11, y * 0.11, 247, 2)
+    if weed > 0.64 {
+        let leaf = hash_unit((x * 0.8).to_i32(), (y * 0.8).to_i32(), 248)
+        if leaf > 0.3 { col = mix_rgb(col, if leaf > 0.94 { 0xFFB06A90 } else { 0xFF2A5A58 }, 190) }
+    }
+    col
+}
+
+/// Snow over ruins: dunes, black ice in the streets, and craters that are still warm. Returns colour and heat.
+priv fn winter_pixel(x: f32, y: f32, street: f32) -> (u32, u8) {
+    let drift = cloud_noise(x * 0.028, y * 0.045, 251, 4)
+    let drift2 = cloud_noise((x - 1.5) * 0.028, (y + 1.5) * 0.045, 251, 4)
+    let lit = 0.36 + (drift - drift2) * 9.0 + drift * 0.3
+    let col = ramp(0x121A26, 0x3E4C5E, 0x8696A6, lit)
+    let bare = cloud_noise(x * 0.06, y * 0.06, 252, 3)
+    if bare > 0.6 { col = mix_rgb(col, 0xFF20232A, weight((bare - 0.6) * 5.0)) }
+    if street < STREET_HALF {
+        let ice = mix_rgb(0xFF0C1622, 0xFF2C4A60, weight(smooth_noise(x * 0.05, y * 0.05, 253)))
+        let crack = crease_noise(x * 0.035, y * 0.035, 254)
+        if crack > 0.95 { ice = mix_rgb(ice, 0xFFB0D8E8, weight((crack - 0.95) * 12.0)) }
+        let bank = std.f32.clamp((street - STREET_HALF + 4.6 + drift * 4.0) * 0.4, 0.0, 1.0)
+        // Tracks of something heavy
+        let across = if to_street(x) < to_street(y) { x } else { y }
+        let along = if to_street(x) < to_street(y) { y } else { x }
+        let off = std.f32.abs(std.f32.rem_euclid(across + BLOCK * 0.5, BLOCK) - BLOCK * 0.5)
+        if off > 3.2 && off < 5.6 && std.f32.rem_euclid(along, 3.0) < 1.7 { ice = mix_rgb(ice, 0xFF060A10, 150) }
+        col = mix_rgb(ice, col, weight(bank))
+    }
+    // Craters, one to a square of 88 or so
+    let cx = std.f32.floor(x / 88.0).to_i32()
+    let cy = std.f32.floor(y / 88.0).to_i32()
+    if hash_unit(cx, cy, 255) > 0.5 {
+        let mx = (cx.to_f32() + 0.3 + hash_unit(cx, cy, 256) * 0.4) * 88.0
+        let my = (cy.to_f32() + 0.3 + hash_unit(cx, cy, 257) * 0.4) * 88.0
+        let r = 11.0 + hash_unit(cx, cy, 258) * 13.0
+        let d = std.f32.hypot(x - mx, y - my) + (smooth_noise(x * 0.16, y * 0.16, 259) - 0.5) * 7.0
+        if d < r * 1.7 {
+            let ash = std.f32.clamp((r * 1.7 - d) / r, 0.0, 1.0)
+            col = mix_rgb(col, 0xFF121116, weight(ash * 0.94))
+            // A lip that catches the light, then the bowl
+            if d > r * 0.86 && d < r { col = add_rgb(col, if x + y < mx + my { 0x00322E30 } else { 0x00080808 }) }
+            if d < r * 0.5 {
+                let k = (1.0 - d / (r * 0.5)) * cloud_noise(x * 0.2, y * 0.2, 260, 2)
+                return (mix_rgb(col, 0xFF8A2A08, weight(k * 1.2)), (std.f32.min(k, 1.0) * 150.0).to_u8() & 0xFE)
+            }
+        }
+    }
+    (col & 0xFFFFFF, 0)
+}
+
+priv fn make_row(mut g: Terrain, row: i32, depth: f32) {
+    let y = row.to_f32() / RES_F
+    if row % (BLOCK * RES_F).to_i32() == 0 { g.row_depth[((y / BLOCK).to_i32() % 16).to_u64()] = depth }
+    let line = (row % RING_ROWS) * GROUND_PX
+    let left: f32 = 0.5
+    for xi in 0..GROUND_PX {
+        let x = xi.to_f32() / RES_F
+        // Noise in the depth makes one world eat into the next in patches
+        let d = depth + (cloud_noise(x * 0.02, y * 0.02, 90, 3) - 0.5) * 0.85
+        let world = std.num.clamp(d.to_i32(), 0, WORLDS.to_i32() - 1).to_u32()
+        let street = std.f32.min(to_street(x), to_street(y))
+        let h: f32 = 0.5
+        let col: u32 = 0
+        let heat: u8 = 0
+        if world == 0 {
+            col = street_pixel(x, y)
+        } else if world == WORLD_SWAMP {
+            col = swamp_pixel(x, y, street)
+        } else if world == WORLD_WINTER {
+            let (snow, glow) = winter_pixel(x, y, street)
+            col = snow
+            heat = glow
+        } else if world == WORLD_FOUNDRY {
+            let (iron, glow) = iron_pixel(x, y, street)
+            col = iron
+            heat = glow
+        } else {
+            h = if world == 1 {
+                crease_noise(x * 0.022, y * 0.014, 21) * 0.55 + cloud_noise(x * 0.05, y * 0.05, 22, 4) * 0.35
+            } else {
+                cloud_noise(x * 0.03, y * 0.03, 41, 5) * 0.8 + cloud_noise(x * 0.14, y * 0.14, 42, 2) * 0.18
+            }
+            // The street grid never goes away: it becomes canals of blood, then of fire
+            let wobble = (smooth_noise(x * 0.09, y * 0.09, 19) - 0.5) * 9.0
+            let bank = (if world == WORLD_BLEED { 9.0 } else { 2.6 }) + wobble - street
+            if bank > -4.0 { h -= std.f32.min((bank + 4.0) * 0.03, 0.16) }
+            let below = g.prev[xi.to_u64()]
+            let lit = 0.42 + (h - left) * 11.0 + (below - h) * 13.0
+            if world == 1 {
+                col = ramp(0x1C040C, 0x57202A, 0xA85A54, h * 0.62 + lit * 0.42)
+                let vein = crease_noise(x * 0.018, y * 0.018, 25)
+                if vein > 0.95 { col = mix_rgb(col, 0x2C1238, weight((vein - 0.95) * 18.0)) }
+                let pore = smooth_noise(x * 0.9, y * 0.9, 28)
+                if pore > 0.86 { col = scale_rgb(col, 170) }
+                if bank > 0.0 {
+                    let flow = cloud_noise(x * 0.10, y * 0.05, 26, 3)
+                    col = mix_rgb(0x1E0207, 0x54070F, weight(flow))
+                    if smooth_noise(x * 0.35, y * 0.7, 27) > 0.9 { col = 0x8C343A }
+                } else if bank > -1.5 { col = scale_rgb(col, 110) }
+            } else {
+                col = ramp(0x080507, 0x2A1A1C, 0x74523F, h * 0.55 + lit * 0.45)
+                let crack = crease_noise(x * 0.014, y * 0.014, 45) - smooth_noise(x * 0.05, y * 0.05, 46) * 0.05
+                let burn = std.f32.max((crack - 0.935) * 22.0, bank * 0.3)
+                if burn > 0.0 {
+                    let k = std.f32.min(burn, 1.0) * (0.55 + cloud_noise(x * 0.12, y * 0.12, 47, 2) * 0.7)
+                    col = mix_rgb(0x581004, 0xD0540C, weight(k))
+                    heat = (40 + (std.f32.min(k, 1.0) * 170.0).to_u8()) & 0xFE
+                } else if burn > -0.9 && crack < 2.0 {
+                    let rim = std.f32.max(1.0 - std.f32.max((0.935 - crack) * 24.0, 0.0), 1.0 + bank * 0.3)
+                    if rim > 0.0 {
+                        col = mix_rgb(col, 0x701C08, weight(rim * 0.7))
+                        heat = 26
+                    }
+                }
+            }
+        }
+        left = h
+        g.prev[xi.to_u64()] = h
+        // Where two worlds meet the ground is raw
+        if std.f32.abs(d - std.f32.round(d)) < 0.035 && d > 0.9 { col = mix_rgb(col, 0x4A0208, 190) }
+        let i = (line + xi).to_u64()
+        g.px[i] = 0xFF000000 | col
+        g.heat[i] = heat
+        g.stain[i] = 0
+    }
+}
+
+/// Which world a block belongs to by now.
+priv fn block_world(g: Terrain, bx: i32, by: i32) -> u32 {
+    let d = g.row_depth[(by % 16).to_u64()] + (hash_unit(bx, by, 52) - 0.5) * 0.36
+    std.num.clamp(d.to_i32(), 0, WORLDS.to_i32() - 1).to_u32()
+}
+
+/// Whether a block was left open, for the people to use.
+priv fn is_lot(world: u32, id: u32) -> bool { id % 100 < (match world { 0 => 33, 1 => 38, 2 => 44, 3 => 36, _ => 42 }) }
+
+/// How far something at screen height `y` is on its way down the screen.
+priv fn passage(y: f32) -> f32 { std.f32.clamp((y + 16.0) / 304.0, 0.0, 1.0) }
+
+/// What goes on in the open lots in view.
+priv fn street_scenes(g: Terrain) -> Vec<Scene> {
+    let out: Vec<Scene> = []
+    let first = (g.scroll / BLOCK).to_i32()
+    for by in std.num.max(first - 1, 0)..first + 4 {
+        for bx in 0..4i32 {
+            let id = hash2(bx, by, 51)
+            let world = block_world(g, bx, by)
+            // Most lots are in use; the rest are only dark
+            if is_lot(world, id) && (id >> 20) % 100 < 85 {
+                let x = (bx.to_f32() + 0.5) * BLOCK + (hash_unit(bx, by, 56) - 0.5) * 16.0 - PARALLAX_PX - g.cam
+                let y = 288.0 - ((by.to_f32() + 0.5) * BLOCK + (hash_unit(bx, by, 57) - 0.5) * 16.0 - g.scroll)
+                out.push(Scene { kind: scene_for(world, id, false), x, y, size: 1.6, p: passage(y), id: id >> 3 })
+            }
+        }
+    }
+    out
+}
+
+/// What goes on on a roof. Only landing pads have the room.
+priv fn roof_scene(g: Terrain, t: Tower) -> Option<Scene> {
+    if t.roof % 6 != 0 || t.world != 0 || (t.id >> 21) % 100 > 60 { return .None }
+    let s = 1.0 + t.rise
+    let x = 192.0 + (t.gx - PARALLAX_PX - g.cam - 192.0) * s
+    let y = 144.0 + (288.0 - (t.wy - g.scroll) - 144.0) * s
+    .Some(Scene { kind: scene_for(t.world, t.id, true), x, y, size: 1.35 * s, p: passage(y), id: t.id >> 3 })
+}
+
+/// The lamps, fires and candles of everyone in view.
+pub fn Terrain.scene_lights(g: Terrain, time: f32) -> Vec<Light> {
+    let out: Vec<Light> = []
+    for s in street_scenes(g) { if s.light(time) is .Some(l) { out.push(l) } }
+    for t in g.towers {
+        if roof_scene(g, t) is .Some(s) && s.light(time) is .Some(l) { out.push(l) }
+    }
+    out
+}
+
+/// Makes new pictures of the street scenes: at most `count` of them, the oldest first, and always any that
+/// have just come into view. Drawing only shows what is ready.
+pub fn Terrain.stage_folk(mut g: Terrain, time: f32, gore: bool, count: u32) {
+    let scenes = street_scenes(g)
+    for t in g.towers { if roof_scene(g, t) is .Some(s) { scenes.push(s) } }
+    for f in mut g.folk {
+        f.seen = false
+        f.age += 1
+    }
+    for s in scenes {
+        if s.kind == FAR_BLAST { continue }
+        let found = false
+        for f in mut g.folk { if f.key == s.id { f.seen = true; found = true } }
+        if !found { g.folk.push(Troupe { key: s.id, seen: true, age: 0, sprite: bake_scene(s, time, gore) }) }
+    }
+    g.folk.retain { f => f.seen }
+    for _ in 0..std.num.min(count, g.folk.len().to_u32()) {
+        let oldest: u64 = 0
+        for i in 0..g.folk.len() { if g.folk[i].age > g.folk[oldest].age { oldest = i } }
+        // Seven or eight pictures a second, like every other sprite here
+        if g.folk[oldest].age < 8 { return }
+        for s in scenes {
+            if s.id == g.folk[oldest].key {
+                g.folk[oldest].sprite = bake_scene(s, time, gore)
+                g.folk[oldest].age = 0
+                break
+            }
+        }
+    }
+}
+
+priv fn draw_troupe(g: Terrain, art: Art, mut c: Canvas, s: Scene, time: f32) {
+    if s.kind == FAR_BLAST {
+        // It went off as you came into view, and it is still growing
+        draw_plume(art, mut c, Plume { x: s.x, y: s.y, t: 0.1 + s.p * 1.1, span: 2.4, size: 0.62, turn: (s.id % 7).to_f32() + time * 0.05 }, 0.0, 0.0)
+        return
+    }
+    for f in g.folk {
+        if f.key == s.id {
+            c.shadow(f.sprite, s.x + 2.4, s.y + 3.4, 150)
+            c.blit_smooth(f.sprite, s.x, s.y, Grade {})
+        }
+    }
+}
+
+/// People walking along the kerbs, up, down and across.
+priv fn draw_walkers(g: Terrain, art: Art, mut c: Canvas, time: f32) {
+    let first = (g.scroll / BLOCK).to_i32()
+    for n in 0..26i32 {
+        let id = hash2(n, 5, 73)
+        let pace = (7.0 + hash_unit(n, 6, 73) * 9.0) * (if id % 2 == 0 { 1.0 } else { -1.0 })
+        let side: f32 = if (id >> 3) % 2 == 0 { 9.6 } else { -9.6 }
+        let gx: f32 = 0.0
+        let wy: f32 = 0.0
+        let dir: u32 = 0
+        if n < 14 {
+            // Along the avenues. They wrap round far outside the screen
+            gx = (n % 3 + 1).to_f32() * BLOCK + side
+            wy = g.scroll - 40.0 + std.f32.rem_euclid(hash_unit(n, 7, 73) * 380.0 + time * pace - g.scroll, 380.0)
+            dir = if pace > 0.0 { 3 } else { 1 }
+        } else {
+            wy = (first + 1 + n % 3).to_f32() * BLOCK + side
+            gx = std.f32.rem_euclid(hash_unit(n, first + n % 3, 74) * 440.0 + time * pace, 440.0) - 12.0
+            dir = if pace > 0.0 { 0 } else { 2 }
+        }
+        if wy > 0.0 {
+            let world = std.num.clamp(g.row_depth[((wy / BLOCK).to_i32() % 16).to_u64()].to_i32(), 0, WORLDS.to_i32() - 1).to_u32()
+            let x = gx - PARALLAX_PX - g.cam
+            let y = 288.0 - (wy - g.scroll)
+            let s: view Sprite = art.walkers[walker_index(world, id >> 4, dir, (time * 7.0).to_u32() + id % 4)]
+            c.shadow(s, x + 1.4, y + 2.2, 140)
+            c.blit_smooth(s, x, y, Grade {})
+        }
+    }
+}
+
+/// The building on block (bx, by), if there is one. The same block always gives the same answer.
+priv fn tower_at(g: Terrain, bx: i32, by: i32) -> Option<Tower> {
+    let id = hash2(bx, by, 51)
+    let world = block_world(g, bx, by)
+    if is_lot(world, id) { return .None }
+    let roof = ((id >> 8) % 6).to_u64()
+    let size = ROOF_SIZES[roof]
+    let jx = (hash_unit(bx, by, 53) - 0.5) * (78 - size.0).to_f32()
+    let jy = (hash_unit(bx, by, 54) - 0.5) * (78 - size.1).to_f32()
+    let gx = (bx.to_f32() + 0.5) * BLOCK + jx
+    let wy = (by.to_f32() + 0.5) * BLOCK + jy
+    .Some(Tower {
+        gx, wy, far: std.f32.hypot(gx - PARALLAX_PX - g.cam - 192.0, 144.0 - (wy - g.scroll)).to_i32()
+        hw: size.0.to_f32() * 0.5, hh: size.1.to_f32() * 0.5, rise: (if world == WORLD_FOUNDRY { 0.1 } else { 0.05 }) + hash_unit(bx, by, 55) * 0.15
+        world, roof: world.to_u64() * 6 + roof, id
+    })
+}
+
+/// Every building in view, those farthest from the middle first, so nearer ones lean over them.
+priv fn towers_in_view(g: Terrain) -> Vec<Tower> {
+    let out: Vec<Tower> = []
+    let first = (g.scroll / BLOCK).to_i32()
+    for by in std.num.max(first - 1, 0)..first + 4 {
+        if (by.to_f32() * BLOCK * RES_F).to_i32() < g.made {
+            for bx in 0..4i32 {
+                if tower_at(g, bx, by) is .Some(t) { out.push(t) }
+            }
+        }
+    }
+    out.sort_by { a, b => b.far.cmp(a.far) }
+    out
+}
+
+/// A screen position mapped to where it lies on the ground, by way of a roof if one is there.
+priv fn surface_at(g: Terrain, x: f32, y: f32) -> (i32, i32) {
+    let lift = lift_at(g, x, y)
+    let sx = 192.0 + (x - 192.0) / lift
+    let sy = 144.0 + (y - 144.0) / lift
+    (((sx + 16.0 + g.cam) * RES_F).to_i32(), ((g.scroll + 288.0 - sy) * RES_F).to_i32())
+}
+
+/// How far the surface at a screen position leans out: 1 on the street, more on a roof.
+priv fn lift_at(g: Terrain, x: f32, y: f32) -> f32 {
+    let lift: f32 = 1.0
+    for t in g.towers {
+        let s = 1.0 + t.rise
+        let cx = 192.0 + (t.gx - 16.0 - g.cam - 192.0) * s
+        let cy = 144.0 + (288.0 - (t.wy - g.scroll) - 144.0) * s
+        if std.f32.abs(x - cx) < t.hw * s && std.f32.abs(y - cy) < t.hh * s { lift = s }
+    }
+    lift
+}
+
+/// Leaves an eyeball lying at a screen position. The oldest makes room.
+pub fn Terrain.drop_eye(mut g: Terrain, x: f32, y: f32, r: f32) {
+    let (col, row) = surface_at(g, x, y)
+    if g.eyes.len() >= 40 { let _ = try g.eyes.remove(0) }
+    g.eyes.push(LostEye { gx: col.to_f32() / RES_F, wy: row.to_f32() / RES_F, lift: lift_at(g, x, y), r })
+}
+
+pub fn Terrain.lost_eye_count(g: Terrain) -> u64 { g.eyes.len() }
+
+/// Draws the lost eyes on the street, or those on the roofs, each turned to what the city watches.
+priv fn draw_lost_eyes(g: Terrain, mut c: Canvas, view: CityView, on_roofs: bool) {
+    for e in g.eyes {
+        if (e.lift > 1.0) == on_roofs {
+            let x = 192.0 + (e.gx - PARALLAX_PX - g.cam - 192.0) * e.lift
+            let y = 144.0 + (288.0 - (e.wy - g.scroll) - 144.0) * e.lift
+            let (lx, ly) = look_towards(x, y, view.look_x, view.look_y)
+            c.disc(x + 0.8, y + 1.0, e.r + 0.4, 0xFF050206, 190)
+            c.eyeball(x, y, e.r, lx, ly, if (e.gx * 7.0).to_i32() % 2 == 0 { 0xFF4A6A8A } else { 0xFF7A5A20 }, 0.0)
+        }
+    }
+}
+
+priv fn stain_index(g: Terrain, col: i32, row: i32) -> Option<u64> {
+    if col < 0 || col >= GROUND_PX || row < 0 || row >= g.made || row <= g.made - RING_ROWS { return .None }
+    .Some(((row % RING_ROWS) * GROUND_PX + col).to_u64())
+}
+
+/// Leaves a piece of wreckage or meat lying at a screen position.
+pub fn Terrain.litter(mut g: Terrain, s: Sprite, x: f32, y: f32) {
+    let (cx, cy) = surface_at(g, x, y)
+    for sy in 0..s.h {
+        for sx in 0..s.w {
+            let p = s.px[(sy * s.w + sx).to_u64()]
+            if p != 0 {
+                if stain_index(g, cx + sx - s.w / 2, cy + s.h / 2 - sy) is .Some(i) { g.stain[i] = 0xF0000000 | scale_rgb(p, 165) }
+            }
+        }
+    }
+}
+
+/// Splats a drop at a screen position. (dx, dy) is the way it was going: the splat stretches and throws
+/// spots along it.
+pub fn Terrain.stain_splat(mut g: Terrain, x: f32, y: f32, r: f32, dx: f32, dy: f32) {
+    let (cx, cy) = surface_at(g, x, y)
+    let rr = r * RES_F
+    let seed = (cx * 7 + cy).to_u32()
+    soak(mut g, cx, cy, rr)
+    let n = std.num.min((r * 2.4).to_i32(), 9)
+    for i in 0..n {
+        let a = hash_unit(i, 1, seed) * 6.283
+        let far = rr * (1.1 + hash_unit(i, 2, seed) * 1.5)
+        soak(mut g, cx + (std.f32.cos(a) * far + dx * rr * 1.2).to_i32(), cy - (std.f32.sin(a) * far + dy * rr * 1.2).to_i32(), rr * (0.12 + hash_unit(i, 3, seed) * 0.25))
+    }
+}
+
+/// A round pool with a ragged edge, a dark rim and a wet middle.
+priv fn soak(mut g: Terrain, cx: i32, cy: i32, r: f32) {
+    let n = r.to_i32() + 2
+    for dy in -n..n + 1 {
+        for dx in -n..n + 1 {
+            let d = std.f32.sqrt((dx * dx + dy * dy).to_f32())
+            let ragged = r * (0.7 + 0.5 * smooth_noise((cx + dx).to_f32() * 0.2, (cy + dy).to_f32() * 0.2, 61))
+            if d <= ragged + 0.3 {
+                if stain_index(g, cx + dx, cy + dy) is .Some(i) {
+                    let rim = d > ragged - 1.4
+                    let gleam = d < ragged * 0.6 && smooth_noise((cx + dx).to_f32() * 0.16, (cy + dy).to_f32() * 0.3, 62) > 0.8
+                    let col: u32 = if gleam { 0xE0A02830 } else if rim { 0xC8300206 } else { 0xDC620610 }
+                    g.stain[i] = col
+                }
+            }
+        }
+    }
+}
+
+/// Churns the ground at a screen position: the track of something too heavy for it. `color` has its strength
+/// in the top byte.
+pub fn Terrain.scar(mut g: Terrain, x: f32, y: f32, r: f32, color: u32) {
+    let cx = ((x + PARALLAX_PX + g.cam) * RES_F).to_i32()
+    let cy = ((g.scroll + 288.0 - y) * RES_F).to_i32()
+    let n = (r * RES_F).to_i32()
+    for dy in - n..n + 1 {
+        for dx in - n..n + 1 {
+            let d = std.f32.sqrt((dx * dx + dy * dy).to_f32()) / n.to_f32()
+            let grit = smooth_noise((cx + dx).to_f32() * 0.17, (cy + dy).to_f32() * 0.17, 63)
+            if d < 0.55 + grit * 0.5 {
+                if stain_index(g, cx + dx, cy + dy) is .Some(i) {
+                    let shade = 130 + (grit * 125.0).to_u32()
+                    if g.stain[i] >> 24 < color >> 24 || grit > 0.6 { g.stain[i] = (color & 0xFF000000) | (scale_rgb(color, shade) & 0xFFFFFF) }
+                }
+            }
+        }
+    }
+}
+
+@inline
+priv fn stained(under: u32, stain: u32) -> u32 {
+    if stain == 0 { under } else { mix_rgb(under, stain, (stain >> 24) + 8) }
+}
+
+/// One pixel of ground with its stains and its glow.
+@inline
+priv fn ground_px(g: Terrain, at: i32, throb: u32) -> u32 {
+    let i = at.to_u64()
+    let p = stained(g.px[i], g.stain[i])
+    let heat = g.heat[i].to_u32()
+    if heat > 0 && g.stain[i] == 0 {
+        let e = (heat * throb) >> 8
+        p = add_rgb(p, if heat & 1 == 1 { ((e * 5 / 8) << 16) | ((e / 6) << 8) | e } else { (e << 16) | ((e * 3 / 8) << 8) | (e / 12) })
+    }
+    p
+}
+
+/// The ground between two rows, `t` 256ths of the way to the second.
+@inline
+priv fn ground_at(g: Terrain, at: i32, next: i32, t: u32, throb: u32) -> u32 {
+    let p = ground_px(g, at, throb)
+    if t == 0 { p } else { mix_rgb(p, ground_px(g, next, throb), t) }
+}
+
+/// The fog tile at (u, v), both in 256ths of a tile pixel, blended between its four neighbours.
+@inline
+priv fn fog_between(g: Terrain, u: i32, v: i32) -> i32 {
+    let x0 = (u >> 8) & 255
+    let x1 = (x0 + 1) & 255
+    let y0 = ((v >> 8) & 255) * 256
+    let y1 = (((v >> 8) + 1) & 255) * 256
+    let tx = u & 255
+    let ty = v & 255
+    let top = g.fog[(y0 + x0).to_u64()].to_i32() * (256 - tx) + g.fog[(y0 + x1).to_u64()].to_i32() * tx
+    let low = g.fog[(y1 + x0).to_u64()].to_i32() * (256 - tx) + g.fog[(y1 + x1).to_u64()].to_i32() * tx
+    (top * (256 - ty) + low * ty) >> 16
+}
+
+/// How to look at the city this frame.
+@derive(Copy)
+pub struct CityView {
+    pub time: f32
+    pub depth: f32
+    /// Extra distance the fog has run, for the fall between worlds.
+    pub rush: f32 = 0.0
+    /// Dims the holograms, 0 to 1, so they never fight with words on the screen.
+    pub sign_light: f32 = 1.0
+    /// What the watchtowers look at.
+    pub look_x: f32 = 192.0
+    pub look_y: f32 = 240.0
+}
+
+/// The colour of the haze in each world, and of its clouds in shadow and in light.
+priv const HAZE: [u32; 6] = [0xFF38506E, 0xFF6A2230, 0xFF2A5058, 0xFF34205A, 0xFF8494A4, 0xFF301410]
+priv const CLOUD_LOW: [u32; 6] = [0xFF141826, 0xFF2A0C14, 0xFF0C1C20, 0xFF160E26, 0xFF30363E, 0xFF1C0C0A]
+priv const CLOUD_HIGH: [u32; 6] = [0xFF66708A, 0xFFA05058, 0xFF5C868C, 0xFF7A50A8, 0xFFB4BEC8, 0xFF9A4824]
+
+/// A colour that belongs to `depth`, from a table with one for each world.
+priv fn by_depth(table: [u32; 6], depth: f32) -> u32 {
+    let d = std.f32.clamp(depth, 0.0, 4.999)
+    let i = d.to_u64()
+    // Each world keeps its own colour until it is nearly over
+    mix_rgb(table[i], table[i + 1], weight((d - i.to_f32() - 0.72) * 3.6))
+}
+
+/// Clouds between the city and the ships: a bank of them now and then, lit from the upper left, with
+/// something flashing slowly inside.
+priv fn draw_clouds(g: Terrain, mut c: Canvas, view: CityView) {
+    let low = by_depth(CLOUD_LOW, view.depth)
+    let high = by_depth(CLOUD_HIGH, view.depth)
+    // Positions in 256ths of a pixel of the fog tile, which is laid out three times its size
+    let du = ((view.time * 5.0 + g.cam * 7.0) * 85.333).to_i32()
+    let dv = - ((g.scroll * 3.4 + view.rush) * 85.333).to_i32()
+    // Far-off detonations, seen through the cloud. They swell and fade over seconds
+    let beat = std.f32.fract(view.time * 0.17)
+    let round = (view.time * 0.17).to_i32()
+    let fx = hash_unit(round, 1, 271) * 768.0
+    let fy = hash_unit(round, 2, 271) * 576.0
+    let fire = std.f32.sin(std.f32.min(beat * 2.2, 1.0) * 3.1416) * 0.9
+    for y in c.top..c.low {
+        let v = y * 85 + y / 3 + dv
+        for x in 0..c.w {
+            let u = x * 85 + x / 3 + du
+            // A second, larger field decides where there are clouds at all
+            let bank = fog_between(g, u / 3 + 23040, v / 3)
+            if bank < 98 { continue }
+            let f = fog_between(g, u, v)
+            let thick = f + bank - 268
+            if thick > 0 {
+                let f2 = fog_between(g, u - 1280, v - 1280)
+                let lit = std.num.clamp(110 + (f - f2) * 5, 0, 256).to_u32()
+                let col = mix_rgb(low, high, lit)
+                if fire > 0.02 {
+                    let ex = x.to_f32() - fx
+                    let ey = y.to_f32() - fy
+                    let near = 1.0 - (ex * ex + ey * ey) / 48000.0
+                    if near > 0.0 { col = add_rgb(col, scale_rgb(0xFFFF8030, weight(near * near * fire))) }
+                }
+                let i = c.index(x, y)
+                c.px[i] = mix_rgb(c.px[i], col, std.num.min(thick * 5, 178).to_u32())
+            }
+        }
+    }
+}
+
+/// Draws the streets, the traffic, the buildings and the fog between them.
+pub fn Terrain.draw(g: Terrain, art: Art, mut c: Canvas, view: CityView) {
+    let time = view.time
+    // The ground is read between its pixels, so it glides at any speed
+    let sx = std.f32.clamp((PARALLAX_PX + g.cam) * RES_F, 0.0, (GROUND_PX - c.w).to_f32())
+    let shift = sx.to_i32()
+    let tx = ((sx - shift.to_f32()) * 256.0).to_u32()
+    if shift + c.w >= GROUND_PX { tx = 0 }
+    let sy = g.scroll * RES_F
+    let bottom = std.f32.floor(sy).to_i32()
+    let ty = ((sy - bottom.to_f32()) * 256.0).to_u32()
+    if ty > 250 {
+        bottom += 1
+        ty = 0
+    } else if ty < 6 { ty = 0 }
+    let fog_color = by_depth(HAZE, view.depth)
+    let fog_v = - ((g.scroll * 2.8 + view.rush) * 128.0).to_i32()
+    let fog_u = ((time * 9.0 + g.cam * 3.0) * 128.0).to_i32()
+    for y in c.top..c.low {
+        let row = bottom + c.h - 1 - y
+        let line = (row % RING_ROWS) * GROUND_PX + shift
+        let next = ((row + 1) % RING_ROWS) * GROUND_PX + shift
+        let throb_k = ((0.72 + 0.28 * std.f32.sin(time * 2.1 + row.to_f32() * 0.022)) * 256.0).to_u32()
+        let ahead = ground_at(g, line, next, ty, throb_k)
+        let v = y * 128 + fog_v
+        for x in 0..c.w {
+            let p = ahead
+            if x + 1 < c.w || tx > 0 { ahead = ground_at(g, line + x + 1, next + x + 1, ty, throb_k) }
+            if tx > 0 { p = mix_rgb(p, ahead, tx) }
+            let f = fog_between(g, x * 128 + fog_u, v)
+            if f > 112 { p = mix_rgb(p, fog_color, std.num.min((f - 112) * 2, 130).to_u32()) }
+            c.px[c.index(x, y)] = p
+        }
+    }
+    draw_traffic(g, art, mut c, time)
+    draw_lost_eyes(g, mut c, view, false)
+    draw_walkers(g, art, mut c, time)
+    for s in street_scenes(g) { draw_troupe(g, art, mut c, s, time) }
+    for t in g.towers {
+        draw_tower(g, art, mut c, t, time)
+        if roof_scene(g, t) is .Some(s) { draw_troupe(g, art, mut c, s, time) }
+        if is_watchtower(t) { draw_watchtower(g, mut c, t, view) }
+        if t.world == WORLD_BLEED && (t.roof % 6 == 0 || t.roof % 6 == 4) { draw_roof_eye(g, mut c, t, view) }
+    }
+    draw_lost_eyes(g, mut c, view, true)
+    for t in g.towers { draw_sign(g, mut c, t, time, view.sign_light) }
+    draw_clouds(g, mut c, view)
+}
+
+/// The eye on a watchtower. It has seen you.
+priv fn draw_watchtower(g: Terrain, mut c: Canvas, t: Tower, view: CityView) {
+    let s = 1.0 + t.rise
+    let x = 192.0 + (t.gx - PARALLAX_PX - g.cam - 192.0) * s
+    let y = 144.0 + (288.0 - (t.wy - g.scroll) - 144.0) * s
+    let (lx, ly) = look_towards(x, y, view.look_x, view.look_y)
+    c.burning_eye(x, y, 8.6 * s, lx, ly, view.time + (t.id % 31).to_f32())
+}
+
+/// The eye that grew in a roof of the bleed. It follows you, and blinks when it thinks you are not looking.
+priv fn draw_roof_eye(g: Terrain, mut c: Canvas, t: Tower, view: CityView) {
+    let s = 1.0 + t.rise
+    let x = 192.0 + (t.gx - PARALLAX_PX - g.cam - 192.0) * s
+    let y = 144.0 + (288.0 - (t.wy - g.scroll) - 144.0) * s
+    let (lx, ly) = look_towards(x, y, view.look_x, view.look_y)
+    let beat = std.f32.fract(view.time * 0.23 + (t.id % 13).to_f32() * 0.17)
+    c.eyeball(x, y, 11.0 * s, lx, ly, 0xFFB08018, if beat > 0.95 { 1.0 - std.f32.abs(beat - 0.975) * 40.0 } else { 0.0 })
+}
+
+/// Lights moving along the streets: cars above, and blood cells once the streets are veins.
+priv fn draw_traffic(g: Terrain, art: Art, mut c: Canvas, time: f32) {
+    for lane in 0..8i32 {
+        let street = (lane / 2 + 1).to_f32() * BLOCK
+        let up = lane % 2 == 0
+        for k in 0..4i32 {
+            let pace = 46.0 + hash_unit(lane, k, 71) * 50.0
+            let along = hash_unit(lane, k, 72) * 420.0 + (if up { time * pace } else { - time * pace })
+            let sy = 340.0 - std.f32.rem_euclid(along - g.scroll, 420.0)
+            let sx = street + (if up { 5.0 } else { -5.0 }) - PARALLAX_PX - g.cam
+            let wy = g.scroll + 288.0 - sy
+            let d = if wy > 0.0 { g.row_depth[((wy / BLOCK).to_i32() % 16).to_u64()] } else { 0.0 }
+            if d < 0.85 {
+                c.fill_rect(sx.to_i32() - 1, sy.to_i32() - 2, 3, 5, 0xFF10141E, 230)
+                c.glow(sx, sy + (if up { 3.0 } else { -3.0 }), 3.0, 0xFFD06020, 0.6)
+                c.glow(sx, sy + (if up { -5.0 } else { 5.0 }), 6.0, 0xFF7088A8, 0.42)
+            } else if d < 1.85 {
+                c.disc(sx, sy, 2.4, 0xFFB01420, 200)
+                c.disc(sx, sy, 1.1, 0xFF5A060C, 200)
+            } else if d < 2.85 {
+                // Things that swim, and only the wake shows
+                for q in 0..5u32 { c.ring(sx, sy + (if up { q.to_f32() * 3.0 } else { q.to_f32() * -3.0 }), 1.4 + q.to_f32() * 1.5, 0.8, 0xFF3A6A70, 0.5 - q.to_f32() * 0.09) }
+            } else if d < 3.85 {
+                if k < 3 { draw_squad(mut c, art, sx, sy, up, time) }
+            } else if d < 4.85 {
+                // One patrol still drives its rounds
+                if k == 0 {
+                    c.fill_rect(sx.to_i32() - 3, sy.to_i32() - 5, 6, 10, 0xFF3A444E, 256)
+                    c.fill_rect(sx.to_i32() - 2, sy.to_i32() - 3, 4, 5, 0xFF7C8A96, 256)
+                    c.glow(sx, sy + (if up { -10.0 } else { 10.0 }), 9.0, 0xFFC0A860, 0.6)
+                }
+            } else {
+                c.glow(sx + std.f32.sin(time + k.to_f32()) * 4.0, sy, 3.0, 0xFFFFA030, 0.9)
+            }
+        }
+    }
+}
+
+/// The colour of a wall at `u` device pixels along it, on `floor`, `within` 0 to 1 up that floor.
+priv fn wall_color(t: Tower, u: i32, floor: i32, within: f32, side: u32) -> u32 {
+    let pane = u / 5
+    let frame = u % 5 == 0 || within < 0.24 || within > 0.8
+    let r = hash2(pane, floor, t.id + side)
+    match t.world {
+        0 => {
+            if frame { return 0xFF1A2130 }
+            if r % 100 < 22 {
+                let hue: u32 = match (t.id >> 4) % 4 { 0 => 0xFFFFC060, 1 => 0xFF40C8E8, 2 => 0xFFFF70A8, _ => 0xFFE8D8A0 }
+                scale_rgb(hue, 90 + r % 110)
+            } else { 0xFF0A0E18 }
+        }
+        1 => {
+            let meat = mix_rgb(0xFF3A0E18, 0xFF9A4048, weight(smooth_noise(u.to_f32() * 0.12, floor.to_f32() + within, t.id)))
+            if frame || r % 100 > 26 { meat } else if r % 3 == 0 { 0xFFE0A050 } else { 0xFF200408 }
+        }
+        2 => {
+            // Rotten boards, a lamp here and there
+            if frame { return 0xFF0E0B0A }
+            if r % 100 < 9 { return scale_rgb(0xFFD0A050, 120 + r % 100) }
+            mix_rgb(0xFF1C1714, 0xFF30403E, weight(within * 0.5))
+        }
+        4 => {
+            // Dead windows under frost
+            if within > 0.86 { return 0xFFB4C4D2 }
+            if frame { return 0xFF3C4754 }
+            if r % 100 < 4 { return scale_rgb(0xFFFFB040, 110 + r % 100) }
+            if r % 3 == 0 { 0xFF7890A4 } else { 0xFF0C1118 }
+        }
+        3 => {
+            // Arrow slits, lit from inside by the furnaces
+            if within < 0.12 { return 0xFF2A2436 }
+            let slit = u % 9 > 3 && u % 9 < 6 && within > 0.25 && within < 0.85
+            if slit && r % 100 < 46 { return scale_rgb(if r % 5 == 0 { 0xFFFF5020 } else { 0xFFC040FF }, 120 + r % 130) }
+            if u % 27 < 2 { 0xFF221E2E } else { 0xFF0E0C14 }
+        }
+        _ => {
+            if frame { return 0xFF1A0E10 }
+            if r % 100 < 30 { scale_rgb(0xFFFF6A18, 120 + r % 130) } else if r % 100 < 34 { 0xFFFF2890 } else { 0xFF0C0608 }
+        }
+    }
+}
+
+priv fn draw_tower(g: Terrain, art: Art, mut c: Canvas, t: Tower, time: f32) {
+    let mx: f32 = 384.0
+    let my: f32 = 288.0
+    let bx = (t.gx - PARALLAX_PX - g.cam) * RES_F
+    let by = (288.0 - (t.wy - g.scroll)) * RES_F
+    let hw = t.hw * RES_F
+    let hh = t.hh * RES_F
+    let reach = std.f32.max(std.f32.abs(bx - mx) + hw, std.f32.abs(by - my) + hh)
+    let n = std.num.min((reach * t.rise).to_i32() + 1, 90)
+    let floors = (t.rise * 70.0).to_i32() + 2
+    // Walls: one line for each step up, on the sides that face the middle of the screen
+    for i in 0..n {
+        let up = i.to_f32() / n.to_f32()
+        let s = 1.0 + t.rise * up
+        let l = mx + (bx - hw - mx) * s
+        let r = mx + (bx + hw - mx) * s
+        let top = my + (by - hh - my) * s
+        let low = my + (by + hh - my) * s
+        let level = up * floors.to_f32()
+        let floor = level.to_i32()
+        let within = level - floor.to_f32()
+        let k = (90.0 + up * 150.0).to_u32()
+        let y0 = std.num.clamp(top.to_i32(), c.top, c.low)
+        let y1 = std.num.clamp(low.to_i32(), c.top, c.low)
+        let x0 = std.num.clamp(l.to_i32(), 0, c.w)
+        let x1 = std.num.clamp(r.to_i32(), 0, c.w)
+        let wall_x = if bx - hw > mx { l.to_i32() } else if bx + hw < mx { r.to_i32() - 2 } else { -9 }
+        if wall_x > -3 && wall_x < c.w {
+            for y in y0..y1 {
+                let col = scale_rgb(wall_color(t, ((y.to_f32() - top) / s).to_i32(), floor, within, 1), k)
+                c.blend(wall_x, y, col, 256)
+                c.blend(wall_x + 1, y, col, 256)
+            }
+        }
+        let wall_y = if by - hh > my { top.to_i32() } else if by + hh < my { low.to_i32() - 2 } else { -9 }
+        if wall_y > c.top - 2 && wall_y < c.low {
+            for x in x0..x1 {
+                let col = scale_rgb(wall_color(t, ((x.to_f32() - l) / s).to_i32(), floor, within, 2), k * 3 / 4)
+                c.blend(x, wall_y, col, 256)
+                c.blend(x, wall_y + 1, col, 256)
+            }
+        }
+    }
+    // Roof
+    let s = 1.0 + t.rise
+    let l = mx + (bx - hw - mx) * s
+    let top = my + (by - hh - my) * s
+    let x0 = std.num.max(l.to_i32(), 0)
+    let x1 = std.num.min((l + hw * 2.0 * s).to_i32(), c.w)
+    let y0 = std.num.max(top.to_i32(), c.top)
+    let y1 = std.num.min((top + hh * 2.0 * s).to_i32(), c.low)
+    let sprite: view Sprite = art.props[t.roof]
+    let col0 = ((t.gx - t.hw) * RES_F).to_i32()
+    let row0 = ((t.wy + t.hh) * RES_F).to_i32()
+    let inv = 1.0 / s
+    let far_u = (sprite.w - 1) * 256
+    let far_v = (sprite.h - 1) * 256
+    for y in y0..y1 {
+        let fv = std.num.clamp((((y.to_f32() + 0.5 - top) * inv - 0.5) * 256.0).to_i32(), 0, far_v)
+        let v = fv >> 8
+        let v2 = std.num.min(v + 1, sprite.h - 1)
+        let tv = (fv & 255).to_u32()
+        for x in x0..x1 {
+            let fu = std.num.clamp((((x.to_f32() + 0.5 - l) * inv - 0.5) * 256.0).to_i32(), 0, far_u)
+            let u = fu >> 8
+            let u2 = std.num.min(u + 1, sprite.w - 1)
+            let tu = (fu & 255).to_u32()
+            let a = mix_rgb(sprite.px[(v * sprite.w + u).to_u64()], sprite.px[(v * sprite.w + u2).to_u64()], tu)
+            let b = mix_rgb(sprite.px[(v2 * sprite.w + u).to_u64()], sprite.px[(v2 * sprite.w + u2).to_u64()], tu)
+            let p = scale_rgb(mix_rgb(a, b, tv), 172)
+            if stain_index(g, col0 + u, row0 - v) is .Some(i) { p = stained(p, g.stain[i]) }
+            c.px[c.index(x, y)] = 0xFF000000 | p
+        }
+    }
+    // A warning light on the tallest roofs
+    if t.rise > 0.14 && std.f32.fract(time * 0.7 + (t.id % 10).to_f32() * 0.1) < 0.4 {
+        c.glow(l / RES_F + 4.0, top / RES_F + 4.0, 8.0, 0xFFFF2020, 1.0)
+    }
+}
+
+priv const CITY_SIGNS: [str; 8] = ["CLEAN BLOOD", "SLEEP LESS", "OBEY", "NOODLES", "NEW EYES", "GOD IS OFFLINE", "SELL A KIDNEY", "OFFWORLD"]
+priv const ROT_SIGNS: [str; 4] = ["CLE N BL OD", "HELP US", "IT IS WARM", "EAT"]
+priv const FOUNDRY_SIGNS: [str; 6] = ["IT SEES YOU", "WORK HARDER", "NO ONE CLOCKS OUT", "SMILE UP", "WAR IS A JOB", "DAYS SINCE: 0"]
+priv const SWAMP_SIGNS: [str; 5] = ["GIVE BLOOD", "NO SWIMMING", "THIRSTY", "COME IN", "FRESH TODAY"]
+priv const WINTER_SIGNS: [str; 6] = ["SHELTER FULL", "NO SIGNAL", "IT IS SAFE OUT", "DAY 9131", "DUCK AND COVER", "WE WON"]
+priv const HELL_SIGNS: [str; 5] = ["PAY IN BLOOD", "NO EXIT", "WELCOME HOME", "KNEEL", "VACANCY"]
+
+priv fn is_watchtower(t: Tower) -> bool { t.roof == (WORLD_FOUNDRY * 6).to_u64() }
+
+/// How a sign is doing right now, 0 to 1, or nothing if the roof has none or it has blinked out.
+priv fn sign_flicker(t: Tower, time: f32) -> Option<f32> {
+    if (t.id >> 12) % 100 > 24 || is_watchtower(t) { return .None }
+    let blip = hash_unit((time * 14.0).to_i32(), t.id.to_i32(), 81)
+    if blip > (if t.world == 1 { 0.7 } else { 0.95 }) { .None } else { .Some(blip) }
+}
+
+/// The middle of a sign, in device pixels.
+priv fn sign_spot(g: Terrain, t: Tower) -> (f32, f32) {
+    let s = 1.05 + t.rise
+    (384.0 + ((t.gx - PARALLAX_PX - g.cam) * RES_F - 384.0) * s, 288.0 + ((288.0 - (t.wy - g.scroll)) * RES_F - 288.0) * s)
+}
+
+/// The light every sign throws on its roof and the street. It holds steady through the flicker, dimmer when
+/// the sign is out, so whole streets never strobe.
+pub fn Terrain.sign_lights(g: Terrain, time: f32) -> Vec<Light> {
+    let out: Vec<Light> = []
+    for t in g.towers {
+        if is_watchtower(t) {
+            let (x, y) = sign_spot(g, t)
+            out.push(Light { x: x / RES_F, y: y / RES_F, r: 84.0, color: 0xFFB040FF, power: 1.0 })
+        } else if (t.id >> 12) % 100 <= 24 {
+            let (x, y) = sign_spot(g, t)
+            let hum = 0.78 + 0.1 * std.f32.sin(time * 2.3 + (t.id % 9).to_f32())
+            out.push(Light { x: x / RES_F, y: y / RES_F + 6.0, r: 76.0, color: NEON[(t.id >> 16).to_u64() % 5], power: hum })
+        }
+    }
+    out
+}
+
+/// A hologram floating over a roof. It flickers, tears and buzzes.
+priv fn draw_sign(g: Terrain, mut c: Canvas, t: Tower, time: f32, light: f32) {
+    let .Some(blip) = sign_flicker(t, time) else { return }
+    let pick = (t.id >> 16).to_u64()
+    let words = match t.world {
+        0 => CITY_SIGNS[pick % 8]
+        1 => ROT_SIGNS[pick % 4]
+        2 => SWAMP_SIGNS[pick % 5]
+        3 => FOUNDRY_SIGNS[pick % 6]
+        4 => WINTER_SIGNS[pick % 6]
+        _ => HELL_SIGNS[pick % 5]
+    }
+    let (x, y) = sign_spot(g, t)
+    let hue = NEON[(pick % 5)]
+    let size: i32 = if words.len() < 9 { 3 } else { 2 }
+    let w = text_width(words, size)
+    let left = x.to_i32() - w / 2
+    let tear = if blip > 0.8 { 5 } else { 0 }
+    for yy in -5..7 * size + 5i32 {
+        for xx in -7..w + 7i32 {
+            if (yy & 1) == 0 { c.add(left + xx, y.to_i32() + yy, scale_rgb(hue, (18.0 * light).to_u32())) }
+        }
+    }
+    c.text_px(words, left + tear, y.to_i32(), size, mix_rgb(hue, 0xFFFFFFFF, 90), hue, (120.0 * light).to_u32())
+}
+
+/// The light things stand in, world by world. Whatever is large and near the ground is seen in it.
+pub const WORLD_LIGHT: [u32; 6] = [0xFF9CAAD0, 0xFFD89C98, 0xFF98B8B0, 0xFFA898CC, 0xFFB8C8DC, 0xFFDCA078]
+
+/// Shreds of the haze that pass in front of something standing in it, only over its own pixels, and
+/// thicker towards its foot.
+pub fn Terrain.mist_over(g: Terrain, mut c: Canvas, s: Sprite, x: f32, y: f32, time: f32, depth: f32) {
+    let haze = by_depth(HAZE, depth)
+    let ox = std.f32.round(x * RES_F).to_i32() - s.w / 2
+    let oy = std.f32.round(y * RES_F).to_i32() - s.h / 2
+    let du = ((time * 26.0 + g.cam * 5.0) * 85.333).to_i32()
+    let dv = - ((g.scroll * 2.4 - time * 5.0) * 85.333).to_i32()
+    for yy in std.num.max(0, c.top - oy)..std.num.min(s.h, c.low - oy) {
+        let low = yy * 100 / s.h
+        for xx in std.num.max(0, - ox)..std.num.min(s.w, c.w - ox) {
+            if s.px[(yy * s.w + xx).to_u64()] != 0 {
+                let f = fog_between(g, (xx + ox) * 85 + du, (yy + oy) * 85 + dv)
+                let k = (f - 128 + low / 3) * 2 + low / 2 - 10
+                if k > 0 {
+                    let i = c.index(xx + ox, yy + oy)
+                    c.px[i] = mix_rgb(c.px[i], haze, std.num.min(k, 120).to_u32())
+                }
+            }
+        }
+    }
+}

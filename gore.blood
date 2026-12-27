@@ -1,0 +1,157 @@
+/// Blood, meat, fire and smoke, and what they leave on the ground and on the lens.
+namespace bloodrun
+
+/// Drops fall under this pull, in world units.
+priv const GRAVITY: f32 = 330.0
+/// How far above the ground the glass is. A drop that gets there hits it.
+pub const GLASS_Z: f32 = 120.0
+
+/// Throws one drop of blood along `angle`, up off the ground. `loose` 0 keeps it on course, 1 scatters it.
+pub fn splash(mut g: Game, x: f32, y: f32, angle: f32, speed: f32, loose: f32) {
+    if !g.feel.gore || g.blood.len() >= 1000 { return }
+    let a = angle + g.rng.signed() * loose
+    let v = speed * (0.3 + g.rng.unit() * 0.8)
+    // Mostly fine spray, a few fat drops
+    let k = g.rng.unit()
+    let r = 0.55 + k * k * k * 2.3
+    let vz = (40.0 + speed * 0.95) * (0.25 + g.rng.unit() * 0.85)
+    g.blood.push(Drop { x, y, z: 10.0, vx: std.f32.cos(a) * v, vy: std.f32.sin(a) * v, vz, r })
+}
+
+/// Moves the blood in the air. It falls and splats where it lands, or climbs high enough to hit the glass.
+pub fn step_blood(mut g: Game, dt: f32) {
+    let i: u64 = 0
+    while i < g.blood.len() {
+        let d = g.blood[i]
+        d.vz -= GRAVITY * dt
+        d.z += d.vz * dt
+        // Small drops are stopped by the air sooner than big ones
+        let drag = std.f32.max(1.0 - 1.7 / (0.6 + d.r) * dt, 0.0)
+        d.vx *= drag
+        d.vy *= drag
+        d.x += d.vx * dt
+        d.y += d.vy * dt + g.ground_px_s * dt
+        let gone = false
+        if d.z >= GLASS_Z {
+            gone = true
+            let lift = 1.0 + GLASS_Z / 210.0
+            let lx = 192.0 + (d.x - 192.0) * lift
+            let ly = 144.0 + (d.y - 144.0) * lift
+            // The pilot's side of the glass stays clear
+            if g.feel.glass && d.r > 0.8 && std.f32.hypot(lx - g.ship.x, ly - g.ship.y) > 62.0 { g.lens.hit(mut g.rng, lx, ly, 1.4 + d.r * 1.7) }
+        } else if d.z <= 0.0 {
+            gone = true
+            if d.y > -8.0 && d.y < 296.0 { g.terrain.stain_splat(d.x, d.y, d.r * 1.35, d.vx * 0.004, d.vy * 0.004) }
+        }
+        if gone { swap_drop(mut g.blood, i) } else {
+            g.blood[i] = d
+            i += 1
+        }
+    }
+}
+
+/// Bursts a body: `drops` of blood and `chunks` of meat or metal, more the deeper the run goes.
+pub fn burst_gore(mut g: Game, x: f32, y: f32, vy: f32, drops: u32, chunks: u32, metal: bool) {
+    let gore = g.gore()
+    let n = (drops.to_f32() * (0.35 + gore * 1.5)).to_u32()
+    if g.feel.gore {
+        for i in 0..n { splash(mut g, x, y, i.to_f32() * 2.4, 70.0 + gore * 190.0, 0.6) }
+        for _ in 0..1 + n / 10 {
+            let mx = x + g.rng.signed() * 9.0
+            let my = y + g.rng.signed() * 9.0
+            add_bit(mut g, Bit { kind: BIT_MIST, x: mx, y: my, vx: g.rng.signed() * 26.0, vy: g.rng.signed() * 26.0, life: 0.5, span: 0.5, size: 9.0 + gore * 11.0, color: 0xFF5A0408 })
+        }
+    }
+    let parts = (chunks.to_f32() * (0.7 + gore * 0.9)).to_u32()
+    for i in 0..parts {
+        let scrap = metal && (i % 3 != 2 || !g.feel.gore)
+        if !scrap && !g.feel.gore { continue }
+        let kind = if scrap { g.rng.next() % 2 } else { GIB_MEAT + g.rng.next() % (if gore > 0.5 { 6 } else { 3 }) }
+        let a = g.rng.unit() * 6.283
+        let v = g.rng.range(30.0, 90.0 + gore * 110.0)
+        let span = g.rng.range(0.6, 1.25)
+        if g.gibs.len() < 160 {
+            g.gibs.push(Gib { kind, x, y, vx: std.f32.cos(a) * v, vy: std.f32.sin(a) * v + vy * 0.4, angle: a, spin: g.rng.signed() * 11.0, life: span, span, size: g.rng.range(0.8, 1.35) })
+        }
+    }
+}
+
+pub fn burst_fire(mut g: Game, x: f32, y: f32, size: f32) {
+    let n = (size * 0.8).to_u32()
+    flash_at(mut g, x, y, 40.0 + size * 3.2, 0xFFFF9040, std.f32.min(0.8 + size * 0.022, 1.9), 0.28 + size * 0.008)
+    for _ in 0..n {
+        let a = g.rng.unit() * 6.283
+        let v = g.rng.unit() * size * 3.2
+        let span = g.rng.range(0.2, 0.55)
+        add_bit(mut g, Bit { kind: BIT_FIRE, x, y, vx: std.f32.cos(a) * v, vy: std.f32.sin(a) * v, life: span, span, size: size * g.rng.range(0.12, 0.34), color: 0xFFFF8020 })
+        let b = g.rng.unit() * 6.283
+        let w = size * g.rng.range(4.0, 9.0)
+        add_bit(mut g, Bit { kind: BIT_SPARK, x, y, vx: std.f32.cos(b) * w, vy: std.f32.sin(b) * w, life: 0.4, span: 0.4, size: 1.0, color: 0xFFFFD070 })
+    }
+    for _ in 0..n / 4 {
+        let vx = g.rng.signed() * size
+        add_bit(mut g, Bit { kind: BIT_SMOKE, x: x + g.rng.signed() * size * 0.3, y, vx, vy: g.rng.signed() * size + 20.0, life: 0.9, span: 0.9, size: size * 0.3, color: 0xFF181418 })
+    }
+    g.rings.push(Ring { x, y, r: size * 0.2, speed: size * 5.0, reach: size * 1.5, color: 0xFF804018 })
+}
+
+/// Throws blood, and now and then a body part, at the glass around the edges of the screen.
+pub fn splatter_glass(mut g: Game, amount: f32) {
+    if !g.feel.gore || !g.feel.glass { return }
+    for i in 0..(amount * 0.7).to_u32() + 1 {
+        let side = g.rng.next() % 3
+        let x = match side { 0 => g.rng.range(4.0, 80.0), 1 => g.rng.range(304.0, 380.0), _ => g.rng.range(40.0, 344.0) }
+        let y = if side == 2 { g.rng.range(4.0, 60.0) } else { g.rng.range(10.0, 190.0) }
+        let r = g.rng.range(2.4, 3.6 + amount * 0.3)
+        g.lens.hit(mut g.rng, x, y, r)
+        if i == 0 && amount > 6.0 && g.rng.unit() < 0.45 {
+            let kind = GIB_MEAT + g.rng.next() % 6
+            g.lens.smack(mut g.rng, kind, x, y)
+            play_at(mut g, CLIP_SPLAT, x, 0.9, 0.1)
+        }
+    }
+}
+
+pub fn step_bits(mut g: Game, dt: f32) {
+    let i: u64 = 0
+    while i < g.bits.len() {
+        let b = g.bits[i]
+        b.life -= dt
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+        let drag = std.f32.max(1.0 - 2.2 * dt, 0.0)
+        b.vx *= drag
+        b.vy = b.vy * drag + g.ground_px_s * dt * 2.0
+        if b.life <= 0.0 {
+            swap_drop(mut g.bits, i)
+        } else {
+            g.bits[i] = b
+            i += 1
+        }
+    }
+}
+
+pub fn step_gibs(mut g: Game, art: Art, dt: f32) {
+    let i: u64 = 0
+    while i < g.gibs.len() {
+        let b = g.gibs[i]
+        b.life -= dt
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+        b.vx *= 1.0 - 1.1 * dt
+        b.vy = b.vy * (1.0 - 1.1 * dt) + g.ground_px_s * dt
+        b.angle += b.spin * dt
+        let meat = b.kind >= GIB_MEAT
+        if meat && g.rng.unit() < 0.35 { splash(mut g, b.x, b.y, g.rng.unit() * 6.28, 22.0, 1.0) }
+        if b.life <= 0.0 {
+            if b.y < 290.0 && b.y > -10.0 {
+                if meat { g.terrain.stain_splat(b.x, b.y, 4.0 + g.gore() * 4.0, b.vx * 0.006, b.vy * 0.006) }
+                if b.kind == GIB_EYE { g.terrain.drop_eye(b.x, b.y, 2.6) } else { g.terrain.litter(art.gibs[b.kind.to_u64()], b.x, b.y) }
+            }
+            swap_drop(mut g.gibs, i)
+        } else {
+            g.gibs[i] = b
+            i += 1
+        }
+    }
+}

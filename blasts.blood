@@ -1,0 +1,236 @@
+/// The large explosions: bombs that fall on marked ground, the clouds they leave, and the way bosses go.
+namespace bloodrun
+
+/// A bomb on its way down to (x, y). `t` counts up to `BOMB_FALL_S`.
+@derive(Copy)
+pub struct Bomb { pub x: f32, pub y: f32, pub t: f32 = 0.0 }
+
+/// A nuclear cloud, opening. `size` is how large it gets, as a multiple of its sprite.
+@derive(Copy)
+pub struct Plume { pub x: f32, pub y: f32, pub t: f32 = 0.0, pub span: f32 = 2.2, pub size: f32 = 0.7, pub turn: f32 = 0.0 }
+
+/// A boss that has lost and does not know it yet. `blown` turns true at the last explosion.
+@derive(Copy)
+pub struct Fallen { pub foe: Foe, pub t: f32 = 0.0, pub next: f32 = 0.0, pub blown: bool = false }
+
+/// Drops a bomb, unless the last one is too recent. Returns whether it did.
+pub fn drop_bomb(mut g: Game, x: f32, y: f32) -> bool {
+    if g.bomb_rest > 0.0 { return false }
+    g.bomb_rest = BOMB_REST_S
+    g.bombs.push(Bomb { x: std.f32.clamp(x, 16.0, 368.0), y: std.f32.clamp(y, 60.0, 272.0) })
+    play_at(mut g, CLIP_FALL, x, 0.22, 0.05)
+    true
+}
+
+pub fn step_blasts(mut g: Game, dt: f32) {
+    g.bomb_rest = std.f32.max(g.bomb_rest - dt, 0.0)
+    // The old war is still going on over the ice
+    if g.stage == WORLD_WINTER && g.mode is .Playing && !g.boss_seen && g.stage_t > 4.0 && g.stage_t < STAGE_S - 5.0 {
+        g.bomb_wait -= dt
+        if g.bomb_wait <= 0.0 {
+            g.bomb_wait = BOMB_GAP_S * g.rng.range(0.7, 1.2)
+            let x = g.ship.x + g.rng.signed() * 90.0
+            let y = g.rng.range(110.0, 262.0)
+            let _ = drop_bomb(mut g, x, y)
+        }
+    }
+    let i: u64 = 0
+    while i < g.bombs.len() {
+        let b = g.bombs[i]
+        b.t += dt
+        b.y += g.ground_px_s * dt * 0.5
+        if b.t >= BOMB_FALL_S {
+            swap_drop(mut g.bombs, i)
+            detonate(mut g, b.x, b.y, BOMB_R_PX)
+        } else {
+            g.bombs[i] = b
+            i += 1
+        }
+    }
+    i = 0
+    while i < g.plumes.len() {
+        let p = g.plumes[i]
+        p.t += dt
+        p.y += g.ground_px_s * dt
+        p.turn += dt * 0.12
+        if p.t >= p.span { swap_drop(mut g.plumes, i) } else {
+            g.plumes[i] = p
+            i += 1
+        }
+    }
+    if g.fallen is .Some(f) {
+        let now = f
+        step_fallen(mut g, mut now, dt)
+        g.fallen = .Some(now)
+    }
+}
+
+/// Everything within `r` is hit, whoever's side it is on.
+pub fn detonate(mut g: Game, x: f32, y: f32, r: f32) {
+    burst_fire(mut g, x, y, r * 0.8)
+    add_plume(mut g, Plume { x, y, size: r / 72.0, span: 1.6, turn: g.rng.unit() * 6.0 })
+    flash_at(mut g, x, y, r * 3.4, 0xFFFF9040, 1.1, 0.5)
+    g.rings.push(Ring { x, y, r: 6.0, speed: 240.0, reach: r * 2.4, color: 0xFFFFA050 })
+    if g.feel.gore { g.terrain.stain_splat(x, y, r * 0.3, 0.0, 0.0) }
+    jolt(mut g, 0.3)
+    play_at(mut g, CLIP_BOOM, x, 0.8, 0.1)
+    for n in 0..g.foes.len() {
+        let f = g.foes[n]
+        if f.life > 0.0 && f.kind < WARDEN && f.y > 0.0 && std.f32.hypot(f.x - x, f.y - y) < r + foe_radius(f.kind) { hurt_foe(mut g, n, BOMB_DAMAGE, true) }
+    }
+    if std.f32.hypot(g.ship.x - x, g.ship.y - y) < r { let _ = hurt_ship(mut g, BOMB_HURT, "A BOMB FROM THE LAST WAR") }
+}
+
+pub fn add_plume(mut g: Game, p: Plume) { if g.plumes.len() < 10 { g.plumes.push(p) } }
+
+/// Three seconds of coming apart, a silence, and then the sky.
+priv fn step_fallen(mut g: Game, mut f: Fallen, dt: f32) {
+    f.t += dt
+    let b = f.foe
+    let r = foe_radius(b.kind)
+    if f.t < FALL_BURN_S {
+        let k = f.t / FALL_BURN_S
+        b.x += std.f32.sin(f.t * 3.0) * 12.0 * dt
+        b.y += (6.0 + k * 10.0) * dt
+        f.next -= dt
+        if f.next <= 0.0 {
+            // Closer and closer together, and larger
+            f.next = 0.26 - k * 0.18
+            let x = b.x + g.rng.signed() * r * foe_wide(b.kind)
+            let y = b.y + g.rng.signed() * r
+            burst_fire(mut g, x, y, 13.0 + k * 20.0)
+            burst_gore(mut g, x, y, 0.0, 16, 4, foe_spec_metal(b.kind))
+            if g.rng.unit() < 0.1 { add_plume(mut g, Plume { x, y, size: 0.3 + k * 0.3, span: 1.3, turn: g.rng.unit() * 6.0 }) }
+            jolt(mut g, 0.1 + k * 0.14)
+            let pitch = g.rng.range(0.8, 1.5)
+            if g.cues.len() < 14 { g.cues.push(Cue { clip: CLIP_BOOM, gain: 0.4 + k * 0.3, pitch, pan: std.f32.clamp((x - 192.0) / 240.0, -1.0, 1.0) }) }
+        }
+    } else if f.t < FALL_BURN_S + FALL_HUSH_S {
+        // Everything is drawn in
+        g.shake = 0.0
+        for q in mut g.bits {
+            q.vx += (b.x - q.x) * 14.0 * dt
+            q.vy += (b.y - q.y) * 14.0 * dt
+        }
+        if f.next > -50.0 {
+            f.next = -99.0
+            g.cues.push(Cue { clip: CLIP_READY, gain: 0.7, pitch: 0.4 })
+        }
+    } else if !f.blown {
+        f.blown = true
+        boss_blast(mut g, b)
+    }
+    b.t += dt
+    b.vx = 0.0
+    if !f.blown { step_rig(mut g, b, dt, true) }
+    f.foe = b
+}
+
+priv fn boss_blast(mut g: Game, b: Foe) {
+    let r = foe_radius(b.kind)
+    let metal = foe_spec_metal(b.kind)
+    g.slow_t = SLOW_MOTION_S * 2.2
+    freeze(mut g, HIT_STOP_BOSS_S)
+    jolt(mut g, 1.0)
+    add_plume(mut g, Plume { x: b.x, y: b.y, size: 2.5, span: 4.2 })
+    for n in 0..5u32 {
+        let a = n.to_f32() * 1.2566 + 0.4
+        let x = b.x + std.f32.cos(a) * r * 1.7
+        let y = b.y + std.f32.sin(a) * r * 1.2
+        burst_fire(mut g, x, y, 40.0)
+        burst_gore(mut g, x, y, 0.0, 60, 14, metal)
+    }
+    burst_fire(mut g, b.x, b.y, 80.0)
+    flash_at(mut g, b.x, b.y, 460.0, 0xFFFFB070, 1.7, 1.6)
+    for n in 0..3u32 { g.rings.push(Ring { x: b.x, y: b.y, r: 8.0, speed: 460.0 - n.to_f32() * 130.0, reach: 460.0, color: if n == 0 { 0xFFFFF0C0 } else if n == 1 { 0xFFFF8030 } else { 0xFFC02020 } }) }
+    if g.feel.gore {
+        for n in 0..180u32 { splash(mut g, b.x, b.y, n.to_f32() * 0.0349, 380.0, 0.06) }
+        g.terrain.stain_splat(b.x, b.y, 60.0, 0.0, 0.0)
+        splatter_glass(mut g, 16.0)
+    }
+    g.cues.push(Cue { clip: CLIP_BLAST, gain: 1.6, pitch: 0.62 })
+    g.cues.push(Cue { clip: CLIP_NOVA, gain: 1.2, pitch: 0.6 })
+    if g.stage + 1 < WORLDS { drop_organs(mut g, b.x, b.y) }
+}
+
+/// Sparks in the colours of the neon, thrown up over the city you have just freed.
+pub fn step_fireworks(mut g: Game, dt: f32) {
+    if !(g.mode is .Descent) || g.mode_t > LAP_S { return }
+    g.firework_wait -= dt
+    if g.firework_wait > 0.0 { return }
+    g.firework_wait = g.rng.range(0.22, 0.5)
+    let x = g.rng.range(20.0, 364.0)
+    let y = g.rng.range(20.0, 150.0)
+    let hue: u32 = match g.rng.next() % 4 { 0 => 0xFFFF3090, 1 => 0xFF30D0FF, 2 => 0xFFFFD050, _ => 0xFFFF4030 }
+    for i in 0..34u32 {
+        let a = i.to_f32() * 0.1848
+        let v = g.rng.range(70.0, 150.0)
+        let span = g.rng.range(0.6, 1.1)
+        add_bit(mut g, Bit { kind: BIT_SPARK, x, y, vx: std.f32.cos(a) * v, vy: std.f32.sin(a) * v, life: span, span, size: 1.0, color: hue })
+    }
+    flash_at(mut g, x, y, 90.0, hue, 0.9, 0.6)
+    play_at(mut g, CLIP_BOOM, x, 0.14, 0.3)
+}
+
+// Drawing
+
+/// The marks where bombs will land, under everything that flies: a ring that closes and a cross. Amber means
+/// ground to leave.
+pub fn draw_bomb_marks(g: Game, mut c: Canvas, ox: f32, oy: f32) {
+    for b in g.bombs {
+        let x = b.x + ox
+        let y = b.y + oy
+        let k = b.t / BOMB_FALL_S
+        c.disc(x, y, BOMB_R_PX, 0xFFFF6010, 34 + (k * 50.0).to_u32())
+        c.ring(x, y, BOMB_R_PX, 1.8, 0xFFFFA030, 1.0)
+        c.ring(x, y, BOMB_R_PX * (1.0 - k) + 3.0, 1.6, 0xFFFFE080, 0.9)
+        for q in 0..4u32 {
+            let a = q.to_f32() * 1.5708 + 0.7854
+            for z in 0..5u32 { c.disc(x + std.f32.cos(a) * (BOMB_R_PX - 7.0 + z.to_f32() * 2.4), y + std.f32.sin(a) * (BOMB_R_PX - 7.0 + z.to_f32() * 2.4), 1.0, 0xFFFFC040, 230) }
+        }
+    }
+}
+
+pub fn draw_bombs(g: Game, art: Art, mut c: Canvas, ox: f32, oy: f32) {
+    for b in g.bombs {
+        let k = b.t / BOMB_FALL_S
+        let up = 1.0 - k
+        let size = 0.45 + up * 1.5
+        c.blit_pose(art.bomb, b.x + ox - up * 26.0, b.y + oy - up * 70.0, Pose { angle: b.t * 2.0, sx: size, sy: size })
+    }
+}
+
+pub fn draw_plumes(g: Game, art: Art, mut c: Canvas, ox: f32, oy: f32) {
+    for p in g.plumes { draw_plume(art, mut c, p, ox, oy) }
+}
+
+/// A plume bursts open fast, then swells and thins.
+pub fn draw_plume(art: Art, mut c: Canvas, p: Plume, ox: f32, oy: f32) {
+    let k = std.f32.clamp(p.t / p.span, 0.0, 1.0)
+    let grown = p.size * (1.0 - std.f32.exp(-7.0 * k)) * (0.86 + k * 0.3)
+    if grown < 0.03 { return }
+    let hot = 1.0 - std.f32.min(k * 2.4, 1.0)
+    c.glow(p.x + ox, p.y + oy, grown * 78.0, 0xFFFF6818, 0.25 + hot * 0.7)
+    let fade = weight(std.f32.min((1.0 - k) * 2.2, 0.94))
+    c.blit_pose(art.plume, p.x + ox, p.y + oy, Pose { angle: p.turn, sx: grown, sy: grown, tint: if hot > 0.0 { 0xFFFFE0A0 } else { 0xFF14100E }, k: if hot > 0.0 { weight(hot * 0.7) } else { weight((k - 0.42) * 0.8) }, fade })
+}
+
+/// Light that breaks out of a dying boss.
+pub fn draw_fallen_rays(f: Fallen, mut c: Canvas, ox: f32, oy: f32) {
+    if f.blown { return }
+    let k = std.f32.min(f.t / FALL_BURN_S, 1.0)
+    let x = f.foe.x + ox
+    let y = f.foe.y + oy
+    for i in 0..9u32 {
+        if i.to_f32() < k * 10.0 {
+            let a = i.to_f32() * 2.4 + f.t * (if i % 2 == 0 { 0.5 } else { -0.4 })
+            let (sn, cs) = std.f32.sin_cos(a)
+            for q in 1..26u32 {
+                let d = q.to_f32() * 6.4
+                c.glow(x + cs * d, y + sn * d, 3.0 + d * 0.085, 0xFFFFB060, (1.0 - q.to_f32() / 26.0) * 0.5)
+            }
+        }
+    }
+    let hush = std.f32.clamp((f.t - FALL_BURN_S) / FALL_HUSH_S, 0.0, 1.0)
+    c.glow(x, y, 20.0 + k * 46.0 - hush * 40.0, 0xFFFFE0B0, k * 0.9 + hush)
+}

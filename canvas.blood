@@ -1,0 +1,450 @@
+/// The software renderer: a pixel buffer, colour maths, sprite blits and glows. Pixels are 0xAARRGGBB.
+/// `add`, `blend` and `text_px` take device pixels; everything else takes world units.
+namespace bloodrun
+
+/// The game thinks in a 384 by 288 world. Every world unit is `RES` device pixels wide.
+pub const SCREEN_W: i32 = 384
+pub const SCREEN_H: i32 = 288
+pub const RES: i32 = 2
+pub const RES_F: f32 = 2.0
+pub const PIXEL_W: i32 = 768
+pub const PIXEL_H: i32 = 576
+
+/// A picture `w` by `h` device pixels, or one horizontal band of it: rows `top` up to `low`. Everything is
+/// drawn in the coordinates of the whole picture, and what falls outside the band is skipped, so several
+/// cores can each draw the same scene into a band of their own.
+pub struct Canvas {
+    pub w: i32
+    pub h: i32
+    pub top: i32
+    pub low: i32
+    pub px: Vec<u32>
+    /// The picture as it was before the glass bent it.
+    pub under: Vec<u32>
+}
+
+/// An image. A pixel of 0 is see-through; every other pixel is opaque.
+pub struct Sprite { pub w: i32, pub h: i32, pub px: Vec<u32> }
+
+pub fn Canvas.new(w: i32, h: i32) -> Canvas {
+    Canvas { w, h, top: 0, low: h, px: Vec.filled((w * h).to_u64(), 0xFF000000), under: [] }
+}
+
+/// Where the pixel at (x, y) is kept. It must lie inside the band.
+@inline
+pub fn Canvas.index(c: Canvas, x: i32, y: i32) -> u64 { ((y - c.top) * c.w + x).to_u64() }
+
+/// Adds two colours, holding each channel at 255.
+@inline
+pub fn add_rgb(a: u32, b: u32) -> u32 {
+    let rb = (a & 0x00FF00FF) + (b & 0x00FF00FF)
+    let g = ((a >> 8) & 0xFF) + ((b >> 8) & 0xFF)
+    let over = rb & 0x01000100
+    let rb_sat = (rb | (over - (over >> 8))) & 0x00FF00FF
+    let g_sat: u32 = if g > 255 { 255 } else { g }
+    0xFF000000 | rb_sat | (g_sat << 8)
+}
+
+/// Scales a colour's brightness by `k` / 256.
+@inline
+pub fn scale_rgb(c: u32, k: u32) -> u32 {
+    ((((c & 0x00FF00FF) * k) >> 8) & 0x00FF00FF) | ((((c & 0x0000FF00) >> 8) * k) & 0x0000FF00)
+}
+
+/// Blends `a` towards `b` by `k` / 256.
+@inline
+pub fn mix_rgb(a: u32, b: u32, k: u32) -> u32 {
+    0xFF000000 | (scale_rgb(a, 256 - k) + scale_rgb(b, k))
+}
+
+/// Turns 0..1 into a 0..256 blend weight.
+@inline
+pub fn weight(x: f32) -> u32 { (std.f32.clamp(x, 0.0, 1.0) * 256.0).to_u32() }
+
+@inline
+pub fn Canvas.add(mut c: Canvas, x: i32, y: i32, color: u32) {
+    if x >= 0 && y >= c.top && x < c.w && y < c.low {
+        let i = c.index(x, y)
+        c.px[i] = add_rgb(c.px[i], color)
+    }
+}
+
+@inline
+pub fn Canvas.blend(mut c: Canvas, x: i32, y: i32, color: u32, k: u32) {
+    if x >= 0 && y >= c.top && x < c.w && y < c.low {
+        let i = c.index(x, y)
+        c.px[i] = mix_rgb(c.px[i], color, k)
+    }
+}
+
+pub fn Canvas.fill_rect(mut c: Canvas, x: i32, y: i32, w: i32, h: i32, color: u32, k: u32) {
+    for yy in std.num.max(y * RES, c.top)..std.num.min((y + h) * RES, c.low) {
+        for xx in x * RES..(x + w) * RES { c.blend(xx, yy, color, k) }
+    }
+}
+
+/// A soft additive light, brightest in the middle.
+pub fn Canvas.glow(mut c: Canvas, x: f32, y: f32, r: f32, color: u32, power: f32) {
+    let x = x * RES_F
+    let y = y * RES_F
+    let r = r * RES_F
+    if r < 0.5 || power <= 0.0 { return }
+    let x0 = std.num.max((x - r).to_i32(), 0)
+    let x1 = std.num.min((x + r).to_i32() + 1, c.w)
+    let y0 = std.num.max((y - r).to_i32(), c.top)
+    let y1 = std.num.min((y + r).to_i32() + 1, c.low)
+    let inv = 1.0 / (r * r)
+    for yy in y0..y1 {
+        let dy = yy.to_f32() + 0.5 - y
+        for xx in x0..x1 {
+            let dx = xx.to_f32() + 0.5 - x
+            let q = 1.0 - (dx * dx + dy * dy) * inv
+            if q > 0.0 {
+                let i = c.index(xx, yy)
+                c.px[i] = add_rgb(c.px[i], scale_rgb(color, weight(q * q * power)))
+            }
+        }
+    }
+}
+
+/// A solid disc.
+pub fn Canvas.disc(mut c: Canvas, x: f32, y: f32, r: f32, color: u32, k: u32) {
+    let x = x * RES_F
+    let y = y * RES_F
+    let r = r * RES_F
+    let y0 = std.num.max((y - r).to_i32() - 1, c.top)
+    let y1 = std.num.min((y + r).to_i32() + 2, c.low)
+    let x0 = (x - r).to_i32() - 1
+    let x1 = (x + r).to_i32() + 2
+    for yy in y0..y1 {
+        let dy = yy.to_f32() + 0.5 - y
+        for xx in x0..x1 {
+            let dx = xx.to_f32() + 0.5 - x
+            if dx * dx + dy * dy <= r * r { c.blend(xx, yy, color, k) }
+        }
+    }
+}
+
+/// An additive ring `thick` pixels wide.
+pub fn Canvas.ring(mut c: Canvas, x: f32, y: f32, r: f32, thick: f32, color: u32, power: f32) {
+    let x = x * RES_F
+    let y = y * RES_F
+    let r = r * RES_F
+    let thick = thick * RES_F
+    let x0 = std.num.max((x - r - thick).to_i32(), 0)
+    let x1 = std.num.min((x + r + thick).to_i32() + 1, c.w)
+    let y0 = std.num.max((y - r - thick).to_i32(), c.top)
+    let y1 = std.num.min((y + r + thick).to_i32() + 1, c.low)
+    for yy in y0..y1 {
+        let dy = yy.to_f32() + 0.5 - y
+        for xx in x0..x1 {
+            let dx = xx.to_f32() + 0.5 - x
+            let off = std.f32.abs(std.f32.sqrt(dx * dx + dy * dy) - r)
+            if off < thick { c.add(xx, yy, scale_rgb(color, weight((1.0 - off / thick) * power))) }
+        }
+    }
+}
+
+/// Draws `s` centred on (x, y), blended towards `tint` by `k` / 256.
+pub fn Canvas.blit(mut c: Canvas, s: Sprite, x: f32, y: f32, tint: u32, k: u32) {
+    let x = x * RES_F
+    let y = y * RES_F
+    let ox = (x + 0.5).to_i32() - s.w / 2
+    let oy = (y + 0.5).to_i32() - s.h / 2
+    let x0 = std.num.max(0, - ox)
+    let x1 = std.num.min(s.w, c.w - ox)
+    let y0 = std.num.max(0, c.top - oy)
+    let y1 = std.num.min(s.h, c.low - oy)
+    for yy in y0..y1 {
+        for xx in x0..x1 {
+            let p = s.px[(yy * s.w + xx).to_u64()]
+            if p != 0 {
+                let i = c.index(xx + ox, yy + oy)
+                c.px[i] = if k == 0 { p } else { mix_rgb(p, tint, k) }
+            }
+        }
+    }
+}
+
+/// Darkens the ground in the shape of `s`, which reads as its shadow.
+pub fn Canvas.shadow(mut c: Canvas, s: Sprite, x: f32, y: f32, k: u32) {
+    let x = x * RES_F
+    let y = y * RES_F
+    let ox = (x + 0.5).to_i32() - s.w / 2
+    let oy = (y + 0.5).to_i32() - s.h / 2
+    let x0 = std.num.max(0, - ox)
+    let x1 = std.num.min(s.w, c.w - ox)
+    let y0 = std.num.max(0, c.top - oy)
+    let y1 = std.num.min(s.h, c.low - oy)
+    for yy in y0..y1 {
+        for xx in x0..x1 {
+            if s.px[(yy * s.w + xx).to_u64()] != 0 {
+                let i = c.index(xx + ox, yy + oy)
+                c.px[i] = 0xFF000000 | scale_rgb(c.px[i], k)
+            }
+        }
+    }
+}
+
+/// How `Canvas.blit_pose` turns, stretches and tints a sprite.
+@derive(Copy)
+pub struct Pose { pub angle: f32 = 0.0, pub sx: f32 = 1.0, pub sy: f32 = 1.0, pub tint: u32 = 0xFFFFFFFF, pub k: u32 = 0, pub fade: u32 = 256 }
+
+pub fn Canvas.blit_pose(mut c: Canvas, s: Sprite, x: f32, y: f32, p: Pose) {
+    let x = x * RES_F
+    let y = y * RES_F
+    let (sn, cs) = std.f32.sin_cos(p.angle)
+    let hw = s.w.to_f32() * 0.5
+    let hh = s.h.to_f32() * 0.5
+    let ex = std.f32.abs(cs) * hw * p.sx + std.f32.abs(sn) * hh * p.sy
+    let ey = std.f32.abs(sn) * hw * p.sx + std.f32.abs(cs) * hh * p.sy
+    let x0 = std.num.max((x - ex).to_i32() - 1, 0)
+    let x1 = std.num.min((x + ex).to_i32() + 2, c.w)
+    let y0 = std.num.max((y - ey).to_i32() - 1, c.top)
+    let y1 = std.num.min((y + ey).to_i32() + 2, c.low)
+    for yy in y0..y1 {
+        let dy = yy.to_f32() + 0.5 - y
+        for xx in x0..x1 {
+            let dx = xx.to_f32() + 0.5 - x
+            let u = (dx * cs + dy * sn) / p.sx + hw
+            let v = (dy * cs - dx * sn) / p.sy + hh
+            if u >= 0.0 && v >= 0.0 {
+                let ui = u.to_i32()
+                let vi = v.to_i32()
+                if ui < s.w && vi < s.h {
+                    let q = s.px[(vi * s.w + ui).to_u64()]
+                    if q != 0 {
+                        let i = c.index(xx, yy)
+                        let lit = if p.k == 0 { q } else { mix_rgb(q, p.tint, p.k) }
+                        c.px[i] = if p.fade >= 256 { lit } else { mix_rgb(c.px[i], lit, p.fade) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An eyeball that looks along (lx, ly), a direction of length 0 to 1. `lid` is 0 when open, 1 when shut.
+pub fn Canvas.eyeball(mut c: Canvas, x: f32, y: f32, r: f32, lx: f32, ly: f32, iris: u32, lid: f32) {
+    let r = r * RES_F
+    let cx = (x * RES_F).to_i32()
+    let cy = (y * RES_F).to_i32()
+    let n = r.to_i32() + 1
+    let px = lx * r * 0.42
+    let py = ly * r * 0.42
+    for yy in std.num.max(-n, c.top - cy)..std.num.min(n + 1, c.low - cy) {
+        for xx in -n..n + 1 {
+            let dx = xx.to_f32()
+            let dy = yy.to_f32()
+            let d = std.f32.sqrt(dx * dx + dy * dy)
+            if d <= r {
+                let ex = dx - px
+                let ey = dy - py
+                let e = std.f32.sqrt(ex * ex + ey * ey)
+                let lit = 1.05 - (d / r) * (d / r) * 0.5 - (dx + dy) / r * 0.2
+                let col: u32 = if std.f32.abs(dy) > r * (1.0 - lid) {
+                    0xFF7A2A2A
+                } else if e < r * 0.23 {
+                    0xFF080204
+                } else if e < r * 0.54 {
+                    // Fibres run out from the pupil, with a bright ring near it and a dark rim
+                    let spoke = hash_unit((std.f32.atan2(ey, ex) * 7.0).to_i32(), 2, 5) * 0.4
+                    scale_rgb(iris, weight(1.05 - (e / r - 0.23) * 1.7 - spoke * 0.6))
+                } else {
+                    let vein = crease_noise(dx / r * 1.9 + 3.0, dy / r * 1.9, 31)
+                    if vein > 0.93 && d > r * 0.55 { 0xFFC03A3A } else if d > r * 0.86 { 0xFFC87870 } else { 0xFFF2E6D8 }
+                }
+                c.blend(cx + xx, cy + yy, scale_rgb(col, weight(lit)), 256)
+            }
+        }
+    }
+    if lid < 0.5 {
+        c.glow(x - r * 0.16, y - r * 0.2, std.f32.max(r * 0.12, 0.8), 0xFFFFFFFF, 1.3)
+        c.blend(cx + (px + r * 0.2).to_i32(), cy + (py + r * 0.24).to_i32(), 0xFFFFFFFF, 130)
+    }
+}
+
+/// One drop of blood in flight: round at the front, drawn out behind by its speed, dark at the rim, with a
+/// wet highlight.
+pub fn Canvas.blood_drop(mut c: Canvas, x: f32, y: f32, vx: f32, vy: f32, r: f32) {
+    let speed = std.f32.hypot(vx, vy)
+    let r = r * RES_F
+    let cx = x * RES_F
+    let cy = y * RES_F
+    let ux = if speed > 1.0 { vx / speed } else { 0.0 }
+    let uy = if speed > 1.0 { vy / speed } else { 1.0 }
+    let tail = r + std.f32.min(speed * 0.028 * RES_F, r * 3.4)
+    let reach = tail + 1.0
+    for yy in std.num.max((cy - reach).to_i32(), c.top)..std.num.min((cy + reach).to_i32() + 1, c.low) {
+        for xx in (cx - reach).to_i32()..(cx + reach).to_i32() + 1 {
+            let dx = xx.to_f32() + 0.5 - cx
+            let dy = yy.to_f32() + 0.5 - cy
+            let back = - (dx * ux + dy * uy)
+            let side = std.f32.abs(dx * uy - dy * ux)
+            let half = if back > 0.0 { r * std.f32.max(1.0 - back / tail, 0.0) } else { std.f32.sqrt(std.f32.max(r * r - back * back, 0.0)) }
+            if side < half {
+                let q = side / std.f32.max(half, 0.01)
+                let lit = 0.95 - q * q * 0.6 - (dx + dy) / r * 0.16
+                let col = mix_rgb(0xFF2E0206, 0xFFC0141E, weight(lit))
+                let hx = dx + r * 0.34
+                let hy = dy + r * 0.38
+                if r > 1.6 && hx * hx + hy * hy < r * r * 0.075 { col = 0xFFFFD8D0 }
+                c.blend(xx, yy, col, 250)
+            }
+        }
+    }
+}
+
+/// The direction from (x, y) to (tx, ty), of length 1, or shorter when they are close.
+pub fn look_towards(x: f32, y: f32, tx: f32, ty: f32) -> (f32, f32) {
+    let d = std.f32.max(std.f32.hypot(tx - x, ty - y), 12.0)
+    ((tx - x) / d, (ty - y) / d)
+}
+
+/// An eye of cold fire with a slit for a pupil, `r` high and half as wide again, looking along (lx, ly).
+pub fn Canvas.burning_eye(mut c: Canvas, x: f32, y: f32, r: f32, lx: f32, ly: f32, time: f32) {
+    c.glow(x, y, r * 2.4, 0xFF8020D0, 0.8)
+    let cx = x * RES_F
+    let cy = y * RES_F
+    let ry = r * RES_F
+    let rx = ry * 1.55
+    for yy in std.num.max((cy - ry * 1.2).to_i32(), c.top)..std.num.min((cy + ry * 1.2).to_i32() + 1, c.low) {
+        let v = (yy.to_f32() + 0.5 - cy) / ry
+        for xx in (cx - rx * 1.15).to_i32()..(cx + rx * 1.15).to_i32() + 1 {
+            let u = (xx.to_f32() + 0.5 - cx) / rx
+            // The lids meet in points left and right; the edge licks like flame
+            let lick = smooth_noise(u * 5.0 + 9.0, v * 3.0 - time * 3.4, 221) * 0.34
+            let edge = (1.0 - u * u) * (0.94 + lick) - std.f32.abs(v)
+            if edge > 0.0 {
+                let du = (u - lx * 0.28) * 1.55
+                let dv = v - ly * 0.2
+                let slit = edge > 0.12 && std.f32.abs(du) < 0.17 * std.f32.max(1.0 - dv * dv * 1.5, 0.0)
+                let core = std.f32.sqrt(du * du + dv * dv)
+                let col = if slit { 0xFF06000A } else if edge < 0.14 { 0xFF7A18C0 } else if core < 0.45 { mix_rgb(0xFFFFF0FF, 0xFFFF60E0, weight(core * 2.2)) } else { mix_rgb(0xFFFF50D0, 0xFF6A10B8, weight((core - 0.45) * 1.1 + smooth_noise(std.f32.atan2(dv, du) * 5.0, core * 3.0 - time * 2.6, 222) * 0.8 - 0.2)) }
+                c.blend(xx, yy, col, 256)
+            }
+        }
+    }
+}
+
+/// Multiplies two colours, channel by channel: a surface seen in coloured light.
+@inline
+pub fn mul_rgb(a: u32, b: u32) -> u32 {
+    let r = ((a >> 16) & 0xFF) * (((b >> 16) & 0xFF) + 1) >> 8
+    let g = ((a >> 8) & 0xFF) * (((b >> 8) & 0xFF) + 1) >> 8
+    let l = (a & 0xFF) * ((b & 0xFF) + 1) >> 8
+    0xFF000000 | (r << 16) | (g << 8) | l
+}
+
+/// The air between you and a thing: the light it stands in, then a flash laid over it.
+@derive(Copy)
+pub struct Grade { pub light: u32 = 0xFFFFFFFF, pub tint: u32 = 0xFFFFFFFF, pub k: u32 = 0, pub fade: u32 = 256 }
+
+/// `blit` at any fraction of a pixel, with soft edges, so slow things glide instead of stepping.
+pub fn Canvas.blit_smooth(mut c: Canvas, s: Sprite, x: f32, y: f32, g: Grade) {
+    let fx = x * RES_F - s.w.to_f32() * 0.5
+    let fy = y * RES_F - s.h.to_f32() * 0.5
+    let ox = std.f32.floor(fx).to_i32()
+    let oy = std.f32.floor(fy).to_i32()
+    // How much of each pixel comes from the one before it
+    let tx = ((fx - ox.to_f32()) * 16.0 + 0.5).to_u32() * 16
+    let ty = ((fy - oy.to_f32()) * 16.0 + 0.5).to_u32() * 16
+    let w: [u32; 4] = [(256 - tx) * (256 - ty) >> 8, tx * (256 - ty) >> 8, (256 - tx) * ty >> 8, tx * ty >> 8]
+    let plain = g.light == 0xFFFFFFFF
+    for yy in std.num.max(0, c.top - oy)..std.num.min(s.h + 1, c.low - oy) {
+        for xx in std.num.max(0, - ox)..std.num.min(s.w + 1, c.w - ox) {
+            let cover: u32 = 0
+            let red: u32 = 0
+            let green: u32 = 0
+            let blue: u32 = 0
+            for q in 0..4i32 {
+                let u = xx - (q & 1)
+                let v = yy - (q >> 1)
+                if w[q.to_u64()] > 0 && u >= 0 && v >= 0 && u < s.w && v < s.h {
+                    let p = s.px[(v * s.w + u).to_u64()]
+                    if p != 0 {
+                        let k = w[q.to_u64()]
+                        cover += k
+                        red += ((p >> 16) & 0xFF) * k
+                        green += ((p >> 8) & 0xFF) * k
+                        blue += (p & 0xFF) * k
+                    }
+                }
+            }
+            if cover > 8 {
+                let p = 0xFF000000 | ((red / cover) << 16) | ((green / cover) << 8) | (blue / cover)
+                if !plain { p = mul_rgb(p, g.light) }
+                if g.k > 0 { p = mix_rgb(p, g.tint, g.k) }
+                let i = c.index(xx + ox, yy + oy)
+                let k = std.num.min(cover + 2, 256) * g.fade >> 8
+                c.px[i] = if k >= 255 { p } else { mix_rgb(c.px[i], p, k) }
+            }
+        }
+    }
+}
+
+/// Fills the shape of `s` with darkness: the flanks of something tall, and its shadow.
+pub fn Canvas.blit_flank(mut c: Canvas, s: Sprite, x: f32, y: f32, light: u32) {
+    let ox = std.f32.round(x * RES_F).to_i32() - s.w / 2
+    let oy = std.f32.round(y * RES_F).to_i32() - s.h / 2
+    for yy in std.num.max(0, c.top - oy)..std.num.min(s.h, c.low - oy) {
+        for xx in std.num.max(0, - ox)..std.num.min(s.w, c.w - ox) {
+            let p = s.px[(yy * s.w + xx).to_u64()]
+            if p != 0 { c.px[c.index(xx + ox, yy + oy)] = mul_rgb(p, light) }
+        }
+    }
+}
+
+/// `blit_smooth`, turned by `angle` about its middle and drawn at `size`.
+pub fn Canvas.blit_turn(mut c: Canvas, s: Sprite, x: f32, y: f32, angle: f32, size: f32, g: Grade) {
+    if s.w == 0 { return }
+    let x = x * RES_F
+    let y = y * RES_F
+    let (sn, cs) = std.f32.sin_cos(angle)
+    let hw = s.w.to_f32() * 0.5
+    let hh = s.h.to_f32() * 0.5
+    let ex = (std.f32.abs(cs) * hw + std.f32.abs(sn) * hh) * size
+    let ey = (std.f32.abs(sn) * hw + std.f32.abs(cs) * hh) * size
+    let inv = 1.0 / size
+    let plain = g.light == 0xFFFFFFFF
+    for yy in std.num.max((y - ey).to_i32() - 1, c.top)..std.num.min((y + ey).to_i32() + 2, c.low) {
+        let dy = yy.to_f32() + 0.5 - y
+        for xx in std.num.max((x - ex).to_i32() - 1, 0)..std.num.min((x + ex).to_i32() + 2, c.w) {
+            let dx = xx.to_f32() + 0.5 - x
+            // In 16ths of a sprite pixel
+            let u = (((dx * cs + dy * sn) * inv + hw - 0.5) * 16.0 + 16.0).to_i32() - 16
+            let v = (((dy * cs - dx * sn) * inv + hh - 0.5) * 16.0 + 16.0).to_i32() - 16
+            if u < -15 || v < -15 || u >= s.w * 16 || v >= s.h * 16 { continue }
+            let iu = u >> 4
+            let iv = v >> 4
+            let tu = (u & 15).to_u32()
+            let tv = (v & 15).to_u32()
+            let cover: u32 = 0
+            let red: u32 = 0
+            let green: u32 = 0
+            let blue: u32 = 0
+            for q in 0..4i32 {
+                let a = iu + (q & 1)
+                let b = iv + (q >> 1)
+                if a >= 0 && b >= 0 && a < s.w && b < s.h {
+                    let p = s.px[(b * s.w + a).to_u64()]
+                    if p != 0 {
+                        let k = (if q & 1 == 1 { tu } else { 16 - tu }) * (if q > 1 { tv } else { 16 - tv })
+                        cover += k
+                        red += ((p >> 16) & 0xFF) * k
+                        green += ((p >> 8) & 0xFF) * k
+                        blue += (p & 0xFF) * k
+                    }
+                }
+            }
+            if cover > 8 {
+                let p = 0xFF000000 | ((red / cover) << 16) | ((green / cover) << 8) | (blue / cover)
+                if !plain { p = mul_rgb(p, g.light) }
+                if g.k > 0 { p = mix_rgb(p, g.tint, g.k) }
+                let i = c.index(xx, yy)
+                let k = cover * g.fade >> 8
+                c.px[i] = if k >= 255 { p } else { mix_rgb(c.px[i], p, k) }
+            }
+        }
+    }
+}

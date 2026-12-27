@@ -1,0 +1,495 @@
+/// How the bosses move. A boss is a hull with limbs, and every limb is on its own: a foot stands on one spot
+/// of the ground until it is left behind, then swings to the next; each arm has two joints on springs, a
+/// target and a temper of its own. Drawing only reads what is worked out here.
+namespace bloodrun
+
+// The pieces, in the order boss_parts.blood bakes them.
+pub const THIGH: u32 = 0
+pub const SHIN: u32 = 1
+pub const PAD: u32 = 2
+pub const GUT_THIGH: u32 = 3
+pub const GUT_SHIN: u32 = 4
+pub const PINCER: u32 = 5
+pub const GUN: u32 = 6
+pub const TURBINE: u32 = 7
+pub const TRUSS: u32 = 8
+pub const STILT: u32 = 9
+pub const SCOOP: u32 = 10
+pub const FIST: u32 = 11
+pub const GATLING: u32 = 12
+pub const ROCKETS: u32 = 13
+pub const BLADE: u32 = 14
+pub const HAND: u32 = 15
+pub const UPPER_ARM: u32 = 16
+pub const BREECH: u32 = 17
+pub const BOOT: u32 = 18
+pub const KING_JAW: u32 = 19
+pub const PARTS: u32 = 20
+
+/// How long each piece is from joint to joint, in units of its model.
+priv const PART_LENGTHS: [f32; 20] = [46.0, 58.0, 0.0, 46.0, 58.0, 46.0, 60.0, 0.0, 58.0, 74.0, 40.0, 54.0, 62.0, 50.0, 96.0, 46.0, 40.0, 50.0, 56.0, 0.0]
+
+pub fn part_length(part: u32) -> f32 { PART_LENGTHS[part.to_u64()] * BODY }
+
+/// A foot on the ground, or on its way: from where, to where, and how far along, 0 to 1. All in ground
+/// coordinates, so a planted foot stays put while the world scrolls.
+@derive(Copy)
+pub struct Foot { pub gx: f32 = 0.0, pub wy: f32 = 0.0, pub from_gx: f32 = 0.0, pub from_wy: f32 = 0.0, pub to_gx: f32 = 0.0, pub to_wy: f32 = 0.0, pub t: f32 = 1.0 }
+
+/// A joint on a spring. `kick` is what is left of a shot's recoil, or of a punch.
+@derive(Copy)
+pub struct Joint { pub a: f32 = 0.0, pub v: f32 = 0.0, pub kick: f32 = 0.0 }
+
+@derive(Copy)
+pub struct Rig {
+    /// The foe it belongs to, or 0.
+    pub id: u32 = 0
+    pub feet: [Foot; 6] = [Foot {}; 6]
+    /// Left upper arm, left forearm, right upper arm, right forearm.
+    pub arms: [Joint; 4] = [Joint {}; 4]
+    /// Blades of the wings: left five, right five.
+    pub blades: [Joint; 10] = [Joint {}; 10]
+    /// How far the jaw or the claws are open, 0 to 1, and how fast that changes.
+    pub jaw: Joint = Joint {}
+    /// The hull leans into its turns.
+    pub lean: Joint = Joint {}
+    pub spin: f32 = 0.0
+    /// What is left of each limb: two arms, six legs, ten blades. 0 is gone.
+    pub life: [f32; 18] = [0.0; 18]
+    pub whole: [f32; 18] = [0.0; 18]
+    pub flash: [f32; 18] = [0.0; 18]
+}
+
+// Limbs by number: arms from 0, legs from 2, blades from 8.
+pub const LEG_0: u64 = 2
+pub const BLADE_0: u64 = 8
+pub const LIMBS: u64 = 18
+
+/// Whether a boss still has a limb.
+pub fn Rig.has(r: Rig, limb: u64) -> bool { r.life[limb] > 0.0 }
+
+/// How many legs still stand.
+pub fn Rig.legs_left(r: Rig) -> u32 {
+    let n: u32 = 0
+    for i in LEG_0..BLADE_0 { if r.life[i] > 0.0 { n += 1 } }
+    n
+}
+
+/// A limb that has come off: which piece, how it tumbles, and how long until it hits the ground.
+@derive(Copy)
+pub struct Loose { pub part: u32, pub x: f32, pub y: f32, pub vx: f32, pub vy: f32, pub a: f32, pub spin: f32, pub t: f32 = 0.0, pub fall_s: f32 = 0.9, pub light: u32 = 0xFFFFFFFF }
+
+priv const NOWHERE: [(f32, f32); 3] = [(0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+
+/// How a kind of boss is put together. Positions are pixels from the middle of the hull, for the right side;
+/// the left mirrors them.
+@derive(Copy)
+pub struct Plan {
+    pub legs: u32 = 0
+    pub hips: [(f32, f32); 3] = NOWHERE
+    /// Where each foot likes to stand.
+    pub rests: [(f32, f32); 3] = NOWHERE
+    pub thigh: u32 = THIGH
+    pub shin: u32 = SHIN
+    pub pad: u32 = PAD
+    /// How far a foot may be left behind, and how long a step takes.
+    pub stride: f32 = 34.0
+    pub step_s: f32 = 0.34
+    pub shoulder: (f32, f32)
+    pub upper: u32 = UPPER_ARM
+    pub fore: [u32; 2] = [GUN, GUN]
+    /// Arms that aim follow you; the others grope, lunge and swing.
+    pub aims: bool = false
+}
+
+pub fn boss_plan(kind: u32) -> Plan {
+    match kind {
+        19 => Plan { shoulder: (37.0, 4.0), upper: BREECH, fore: [GUN, GUN], aims: true }
+        20 => Plan {
+            legs: 6, hips: [(40.0, -20.0), (47.0, 2.0), (36.0, 22.0)], rests: [(86.0, -52.0), (98.0, 14.0), (72.0, 62.0)]
+            thigh: GUT_THIGH, shin: GUT_SHIN, stride: 26.0, step_s: 0.26, shoulder: (24.0, 34.0), upper: GUT_THIGH, fore: [PINCER, PINCER]
+        }
+        21 => Plan {
+            legs: 4, hips: [(46.0, -14.0), (42.0, 22.0), (0.0, 0.0)], rests: [(108.0, -40.0), (96.0, 66.0), (0.0, 0.0)]
+            thigh: TRUSS, shin: STILT, stride: 36.0, step_s: 0.5, shoulder: (38.0, 6.0), upper: TRUSS, fore: [SCOOP, SCOOP]
+        }
+        22 => Plan {
+            legs: 4, hips: [(52.0, -16.0), (42.0, 26.0), (0.0, 0.0)], rests: [(92.0, -44.0), (74.0, 70.0), (0.0, 0.0)]
+            stride: 30.0, step_s: 0.42, shoulder: (64.0, 6.0), fore: [FIST, FIST]
+        }
+        23 => Plan {
+            legs: 2, hips: [(21.0, 32.0), (0.0, 0.0), (0.0, 0.0)], rests: [(34.0, 80.0), (0.0, 0.0), (0.0, 0.0)]
+            shin: BOOT, stride: 24.0, step_s: 0.46, shoulder: (57.0, 0.0), fore: [GATLING, ROCKETS], aims: true
+        }
+        _ => Plan { shoulder: (36.0, 22.0), fore: [HAND, HAND] }
+    }
+}
+
+/// The angle that points along (dx, dy). 0 points down the screen, and it grows clockwise as seen from above.
+pub fn angle_along(dx: f32, dy: f32) -> f32 { std.f32.atan2(- dx, dy) }
+
+/// The point `far` along angle `a`.
+pub fn along(x: f32, y: f32, a: f32, far: f32) -> (f32, f32) {
+    let (sn, cs) = std.f32.sin_cos(a)
+    (x - sn * far, y + cs * far)
+}
+
+priv fn side_of(i: u64) -> f32 { if i % 2 == 0 { -1.0 } else { 1.0 } }
+
+/// Turns `j` towards `to` the short way round, like a heavy thing on a spring.
+priv fn Joint.pull(mut j: Joint, to: f32, stiff: f32, drag: f32, dt: f32) {
+    let off = std.f32.rem_euclid(to - j.a + 3.14159, 6.28318) - 3.14159
+    j.v += (off * stiff - j.v * drag) * dt
+    j.a += j.v * dt
+    j.kick = std.f32.max(j.kick - dt * 4.0, 0.0)
+}
+
+/// From ground to screen, and back.
+pub fn foot_on_screen(t: Terrain, f: Foot) -> (f32, f32) { (f.gx - PARALLAX_PX - t.cam, 288.0 - (f.wy - t.scroll)) }
+priv fn to_ground(t: Terrain, x: f32, y: f32) -> (f32, f32) { (x + PARALLAX_PX + t.cam, t.scroll + 288.0 - y) }
+
+/// Moves every limb of `f`. `dying` cuts the strings: limbs thrash and nothing aims any more.
+pub fn step_rig(mut g: Game, f: Foe, dt: f32, dying: bool) {
+    let plan = boss_plan(f.kind)
+    let r = g.rig
+    if r.id != f.id {
+        r = Rig { id: f.id }
+        for i in 0..plan.legs.to_u64() {
+            let (rx, ry) = plan.rests[i / 2]
+            let (gx, wy) = to_ground(g.terrain, f.x + side_of(i) * rx, f.y + ry)
+            r.feet[i] = Foot { gx, wy, from_gx: gx, from_wy: wy, to_gx: gx, to_wy: wy }
+        }
+        for i in 0..LIMBS {
+            let share = if i < LEG_0 { ARM_LIFE } else if i < BLADE_0 { if i - LEG_0 < plan.legs.to_u64() { LEG_LIFE } else { 0.0 } } else if f.kind == RED_KING { BLADE_LIFE } else { 0.0 }
+            r.whole[i] = f.life_max * share
+            r.life[i] = r.whole[i]
+        }
+        for i in 0..2u64 {
+            r.arms[i * 2].a = - side_of(i) * 0.7
+            r.arms[i * 2 + 1].a = - side_of(i) * 0.1
+        }
+    }
+    for i in 0..LIMBS { r.flash[i] = std.f32.max(r.flash[i] - dt, 0.0) }
+    r.spin += dt * (if dying { 7.0 } else { 24.0 })
+    r.lean.pull(std.f32.clamp(f.vx * 0.0022, -0.16, 0.16) + (if dying { std.f32.sin(f.t * 9.0) * 0.1 } else { 0.0 }), 34.0, 6.0, dt)
+
+    // Legs. Those of one set may only lift while the other set stands
+    let lifted: [bool; 2] = [false, false]
+    for i in 0..plan.legs.to_u64() { if r.feet[i].t < 1.0 && r.has(LEG_0 + i) { lifted[(i / 2 + i) % 2] = true } }
+    for i in 0..plan.legs.to_u64() {
+        if !r.has(LEG_0 + i) { continue }
+        let q = r.feet[i]
+        let set = (i / 2 + i) % 2
+        let (rx, ry) = plan.rests[i / 2]
+        let want_x = f.x + side_of(i) * rx
+        let want_y = f.y + ry
+        if q.t >= 1.0 {
+            let (x, y) = foot_on_screen(g.terrain, q)
+            let left = std.f32.hypot(x - want_x, y - want_y)
+            // Every leg has its own patience, so they never march in step
+            let patience = plan.stride * (0.8 + 0.45 * hash_unit(i.to_i32(), f.id.to_i32(), 311))
+            if (left > patience && !lifted[1 - set]) || left > plan.stride * 2.2 {
+                let (gx, wy) = to_ground(g.terrain, want_x + f.vx * 0.35, want_y - plan.stride * 0.75)
+                q.from_gx = q.gx
+                q.from_wy = q.wy
+                q.to_gx = gx
+                q.to_wy = wy
+                q.t = 0.0
+                lifted[set] = true
+            }
+        } else {
+            q.t = std.f32.min(q.t + dt / plan.step_s, 1.0)
+            let k = q.t * q.t * (3.0 - 2.0 * q.t)
+            q.gx = q.from_gx + (q.to_gx - q.from_gx) * k
+            q.wy = q.from_wy + (q.to_wy - q.from_wy) * k
+            if q.t >= 1.0 { stamp(mut g, f.kind, q) }
+        }
+        r.feet[i] = q
+    }
+
+    // Arms. The two are never at the same thing
+    for i in 0..2u64 {
+        let side = side_of(i)
+        let n = i.to_f32()
+        let own = f.t * (0.83 + n * 0.31) + n * 2.3
+        let (sx, sy) = (f.x + side * plan.shoulder.0, f.y + plan.shoulder.1)
+        let up = r.arms[i * 2]
+        let fore = r.arms[i * 2 + 1]
+        let (ex, ey) = along(sx, sy, up.a, part_length(plan.upper))
+        let aim = angle_along(g.ship.x - ex, g.ship.y - ey)
+        if dying {
+            up.pull(- side * (0.9 + std.f32.sin(own * 7.0) * 1.1), 60.0, 3.0, dt)
+            fore.pull(std.f32.sin(own * 9.0 + 1.0) * 2.0, 50.0, 2.0, dt)
+        } else if plan.aims {
+            up.pull(- side * (0.75 + 0.3 * std.f32.sin(own)), 26.0, 7.0, dt)
+            fore.pull(aim + 0.12 * std.f32.sin(own * 1.9), 70.0, 11.0, dt)
+        } else {
+            // Now and then one arm goes for you while the other minds its own business
+            let lunge = std.f32.max(std.f32.sin(own * 0.9), 0.0)
+            lunge = lunge * lunge * lunge
+            up.pull(- side * (1.25 - lunge * 0.95 + 0.25 * std.f32.sin(own * 1.7)), 24.0 + lunge * 60.0, 6.0, dt)
+            let idle = - side * (- 0.35 + 0.5 * std.f32.sin(own * 1.3 + 1.0))
+            fore.pull(if lunge > 0.25 { aim } else { idle }, 22.0 + lunge * 80.0, 5.0, dt)
+        }
+        r.arms[i * 2] = up
+        r.arms[i * 2 + 1] = fore
+    }
+
+    // The jaw hangs, chatters and snaps
+    let gape = 0.35 + 0.25 * std.f32.sin(f.t * 1.7) + std.f32.max(std.f32.sin(f.t * 0.9), 0.0) * 0.5
+    r.jaw.pull(if dying { 1.2 } else { gape }, 90.0, 9.0, dt)
+
+    if f.kind == RED_KING {
+        // Each blade follows the one before it, a little late and by a little less
+        let beat = f.t * (if in_last_stand(f) { 5.2 } else { 3.1 })
+        for i in 0..10u64 {
+            let n = (i % 5).to_f32()
+            let side: f32 = if i < 5 { -1.0 } else { 1.0 }
+            let flap = std.f32.sin(beat - n * 0.55 + (if i < 5 { 0.0 } else { 0.35 })) * (0.34 - n * 0.02)
+            let twitch = (hash_unit((f.t * 1.4).to_i32(), i.to_i32(), 312) - 0.5) * 0.16
+            r.blades[i].pull(- side * (1.02 + n * 0.36 + flap + twitch + (if dying { std.f32.sin(f.t * 11.0 + n * 2.0) * 0.7 } else { 0.0 })), 80.0, 9.0, dt)
+        }
+    }
+    g.rig = r
+    if !dying { bleed_stumps(mut g, f) }
+}
+
+/// A foot comes down: the ground takes the mark, dust jumps, and you feel it.
+priv fn stamp(mut g: Game, kind: u32, q: Foot) {
+    let (x, y) = foot_on_screen(g.terrain, q)
+    if y < -10.0 || y > 300.0 { return }
+    let (scar, dust, size): (u32, u32, f32) = match kind {
+        20 => (0xC0400610, 0xFF7A1420, 6.0)
+        21 => (0xA0081416, 0xFF5A9090, 6.0)
+        22 => (0xD0100C16, 0xFF5A5068, 9.0)
+        _ => (0xC02A2A30, 0xFFA8B8C6, 11.0)
+    }
+    g.terrain.scar(x, y, size, scar)
+    for i in 0..9u32 {
+        let a = i.to_f32() * 0.698
+        let v = g.rng.range(24.0, 62.0)
+        let span = g.rng.range(0.35, 0.8)
+        add_bit(mut g, Bit { kind: BIT_SMOKE, x, y, vx: std.f32.cos(a) * v, vy: std.f32.sin(a) * v * 0.7, life: span, span, size: size * 0.55, color: dust })
+    }
+    jolt(mut g, if size > 8.0 { 0.09 } else { 0.03 })
+    play_at(mut g, if kind == BOG_MOTHER || kind == GULLET { CLIP_SPLAT } else { CLIP_STOMP }, x, if size > 8.0 { 0.4 } else { 0.14 }, 0.15)
+}
+
+/// The joints of one arm on the screen: shoulder, elbow, and the end of the forearm. `i` 0 is the left arm.
+pub fn arm_points(r: Rig, f: Foe, i: u64) -> ((f32, f32), (f32, f32), (f32, f32)) {
+    let plan = boss_plan(f.kind)
+    let shoulder = (f.x + side_of(i) * plan.shoulder.0, f.y + plan.shoulder.1)
+    let (ex, ey) = along(shoulder.0, shoulder.1, r.arms[i * 2].a, part_length(plan.upper))
+    let fore = r.arms[i * 2 + 1]
+    // Guns are thrown back by a shot. Everything else is thrown forward
+    let reach = part_length(plan.fore[i]) + fore.kick * (if plan.aims { -7.0 } else { 24.0 })
+    (shoulder, (ex, ey), along(ex, ey, fore.a, reach))
+}
+
+/// Where a shot from arm `i` starts, after giving the arm its kick. An arm that is gone is silent. Only when
+/// both are gone does the hull itself fire, and less often.
+pub fn use_arm(mut g: Game, f: Foe, i: u64) -> Option<(f32, f32)> {
+    if g.rig.id != f.id { return .Some((f.x + side_of(i) * 40.0, f.y + 24.0)) }
+    if g.rig.has(i) {
+        g.rig.arms[i * 2 + 1].kick = 1.0
+        let (_, _, tip) = arm_points(g.rig, f, i)
+        return .Some(tip)
+    }
+    if !g.rig.has(1 - i) && f.phase % 4 == 0 { return .Some((f.x, f.y + foe_radius(f.kind) * 0.7)) }
+    .None
+}
+
+/// The joints of any limb on the screen, or nothing if it is gone. A blade is one straight piece.
+pub fn limb_points(g: Game, f: Foe, limb: u64) -> Option<((f32, f32), (f32, f32), (f32, f32))> {
+    let r = g.rig
+    if r.id != f.id || !r.has(limb) { return .None }
+    if limb < LEG_0 { return .Some(arm_points(r, f, limb)) }
+    if limb < BLADE_0 {
+        let i = limb - LEG_0
+        let plan = boss_plan(f.kind)
+        let side = side_of(i)
+        let hip = (f.x + side * plan.hips[i / 2].0, f.y + plan.hips[i / 2].1)
+        let foot = foot_on_screen(g.terrain, r.feet[i])
+        return .Some((hip, knee(hip.0, hip.1, foot.0, foot.1, part_length(plan.thigh), part_length(plan.shin), side), foot))
+    }
+    let i = limb - BLADE_0
+    let root = blade_root(f, i)
+    let tip = along(root.0, root.1, r.blades[i].a, part_length(BLADE))
+    .Some((root, ((root.0 + tip.0) * 0.5, (root.1 + tip.1) * 0.5), tip))
+}
+
+/// Where blade `i` of the King's wings is hinged.
+pub fn blade_root(f: Foe, i: u64) -> (f32, f32) {
+    let k = (i % 5).to_f32()
+    (f.x + (if i < 5 { -1.0 } else { 1.0 }) * (27.0 + k * 1.6), f.y + 4.0 - k * 7.0)
+}
+
+/// How far (x, y) is from the line between two points.
+priv fn off_line(x: f32, y: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
+    let dx = b.0 - a.0
+    let dy = b.1 - a.1
+    let t = std.f32.clamp(((x - a.0) * dx + (y - a.1) * dy) / std.f32.max(dx * dx + dy * dy, 0.01), 0.0, 1.0)
+    std.f32.hypot(x - a.0 - dx * t, y - a.1 - dy * t)
+}
+
+/// Whether a limb can come off. A walker keeps its last two legs, or it could not stand.
+priv fn can_lose(r: Rig, limb: u64) -> bool { r.has(limb) && (limb < LEG_0 || limb >= BLADE_0 || r.legs_left() > 2) }
+
+/// The nearest limb of `f` that something of size `r` at (x, y) touches.
+pub fn limb_at(g: Game, f: Foe, x: f32, y: f32, r: f32) -> Option<u64> {
+    let best: f32 = 99.0
+    let found: Option<u64> = .None
+    for limb in 0..LIMBS {
+        if !can_lose(g.rig, limb) { continue }
+        let .Some(p) = limb_points(g, f, limb) else { continue }
+        let d = std.f32.min(off_line(x, y, p.0, p.1), off_line(x, y, p.1, p.2))
+        if d < r + 5.0 && d < best {
+            best = d
+            found = .Some(limb)
+        }
+    }
+    found
+}
+
+/// Hurts a limb of foe number `n`. The boss feels part of it.
+pub fn hurt_limb(mut g: Game, n: u64, limb: u64, amount: f32) {
+    let f = g.foes[n]
+    if f.life <= 0.0 || g.rig.id != f.id || !can_lose(g.rig, limb) { return }
+    // A limb can only pass on what it took itself
+    let taken = std.f32.min(amount, g.rig.life[limb])
+    g.rig.life[limb] = g.rig.life[limb] - amount
+    g.rig.flash[limb] = HIT_FLASH_S
+    let gone = g.rig.life[limb] <= 0.0
+    if gone {
+        // Worked out before it is gone: afterwards it has no place
+        g.rig.life[limb] = 0.001
+        sever(mut g, n, limb)
+        g.rig.life[limb] = 0.0
+    }
+    hurt_foe(mut g, n, taken * LIMB_SHARE + (if gone { f.life_max * (if limb >= BLADE_0 { SEVER_COST * 0.3 } else { SEVER_COST }) } else { 0.0 }), true)
+}
+
+/// Hurts every limb within `r` of (x, y).
+pub fn hurt_limbs_near(mut g: Game, n: u64, x: f32, y: f32, r: f32, amount: f32) {
+    for limb in 0..LIMBS {
+        if limb_points(g, g.foes[n], limb) is .Some(p) {
+            if std.f32.min(off_line(x, y, p.0, p.1), off_line(x, y, p.1, p.2)) < r { hurt_limb(mut g, n, limb, amount) }
+        }
+    }
+}
+
+/// A limb comes off: it flies, the boss reels, and what was inside is yours.
+priv fn sever(mut g: Game, n: u64, limb: u64) {
+    let f = g.foes[n]
+    let .Some(p) = limb_points(g, f, limb) else { return }
+    let plan = boss_plan(f.kind)
+    let light = WORLD_LIGHT[(f.kind - WARDEN).to_u64()]
+    let away: f32 = if p.2.0 < f.x { -1.0 } else { 1.0 }
+    let pieces: [u32; 2] = if limb < LEG_0 { [plan.upper, plan.fore[limb]] } else if limb < BLADE_0 { [plan.thigh, plan.shin] } else { [BLADE, PARTS] }
+    for i in 0..2u64 {
+        if pieces[i] == PARTS { continue }
+        let (from, to) = if limb >= BLADE_0 { (p.0, p.2) } else if i == 0 { (p.0, p.1) } else { (p.1, p.2) }
+        let vx = away * g.rng.range(30.0, 90.0)
+        let vy = g.rng.range(-50.0, 40.0)
+        let spin = away * g.rng.range(1.5, 5.0)
+        let fall_s = g.rng.range(0.7, 1.05)
+        g.loose.push(Loose { part: pieces[i], x: (from.0 + to.0) * 0.5, y: (from.1 + to.1) * 0.5, vx, vy, a: angle_along(to.0 - from.0, to.1 - from.1), spin, fall_s, light })
+    }
+    let big = limb < BLADE_0
+    burst_fire(mut g, p.0.0, p.0.1, if big { 26.0 } else { 14.0 })
+    burst_fire(mut g, p.1.0, p.1.1, if big { 18.0 } else { 10.0 })
+    burst_gore(mut g, p.0.0, p.0.1, 20.0, if big { 46 } else { 16 }, if big { 9 } else { 3 }, foe_spec_metal(f.kind))
+    if big {
+        g.slow_t = std.f32.max(g.slow_t, SLOW_MOTION_S * 0.45)
+        freeze(mut g, HIT_STOP_BIG_S)
+        splatter_glass(mut g, 5.0)
+        g.foes[n].wait = std.f32.max(f.wait, STAGGER_S)
+        g.cues.push(Cue { clip: CLIP_ROAR, gain: 0.8, pitch: 1.4 })
+    }
+    jolt(mut g, if big { 0.5 } else { 0.18 })
+    play_at(mut g, CLIP_BOOM, p.0.0, if big { 0.9 } else { 0.5 }, 0.1)
+    let worth: u64 = if big { 2500 } else { 600 }
+    g.score += worth
+    if g.popups.len() < 12 { g.popups.push(Popup { x: p.1.0, y: std.f32.max(p.1.1, 30.0), score: worth }) }
+    // The first arm of each boss holds an organ, if there is one you can still use. All the rest hold blood
+    let other_arm = limb < LEG_0 && g.rig.has(1 - limb)
+    let blood: u32 = if limb >= BLADE_0 { 6 } else if limb >= LEG_0 { 14 } else if other_arm && drop_one_organ(mut g, p.1.0, p.1.1) { 8 } else { 26 }
+    for i in 0..blood {
+        let q = i.to_f32() / blood.to_f32()
+        let a = g.rng.unit() * 6.283
+        let v = g.rng.range(30.0, 120.0)
+        if g.orbs.len() < 160 { g.orbs.push(Orb { x: p.0.0 + (p.2.0 - p.0.0) * q, y: p.0.1 + (p.2.1 - p.0.1) * q, vx: std.f32.cos(a) * v, vy: std.f32.sin(a) * v + 30.0 }) }
+    }
+}
+
+/// What is left where a limb was: sparks, smoke and a pulse of blood.
+priv fn bleed_stumps(mut g: Game, f: Foe) {
+    let plan = boss_plan(f.kind)
+    for limb in 0..LIMBS {
+        if g.rig.whole[limb] <= 0.0 { continue }
+        let gone = !g.rig.has(limb)
+        // A limb close to coming off smokes
+        if !gone && g.rig.life[limb] > g.rig.whole[limb] * 0.4 { continue }
+        if g.rng.unit() > (if gone { 0.16 } else { 0.1 }) { continue }
+        let at = if limb < LEG_0 { (f.x + side_of(limb) * plan.shoulder.0, f.y + plan.shoulder.1) } else if limb < BLADE_0 {
+            (f.x + side_of(limb - LEG_0) * plan.hips[(limb - LEG_0) / 2].0, f.y + plan.hips[(limb - LEG_0) / 2].1)
+        } else { blade_root(f, limb - BLADE_0) }
+        let vx = g.rng.signed() * 90.0
+        let vy = g.rng.range(-20.0, 90.0)
+        if g.rng.unit() < 0.5 {
+            add_bit(mut g, Bit { kind: BIT_SPARK, x: at.0, y: at.1, vx, vy, life: 0.35, span: 0.35, size: 1.0, color: 0xFFFFD070 })
+        } else { add_bit(mut g, Bit { kind: BIT_SMOKE, x: at.0, y: at.1, vx: vx * 0.2, vy: -24.0, life: 0.9, span: 0.9, size: 5.0, color: 0xFF1C181C }) }
+        if gone { splash(mut g, at.0, at.1, 1.571, 90.0, 0.7) }
+    }
+}
+
+/// Limbs in the air. They come down hard, and lie where they fell.
+pub fn step_loose(mut g: Game, art: Art, dt: f32) {
+    let i: u64 = 0
+    while i < g.loose.len() {
+        let l = g.loose[i]
+        l.t += dt
+        l.x += l.vx * dt
+        l.y += (l.vy + g.ground_px_s) * dt
+        l.a += l.spin * dt
+        if g.rng.unit() < 0.5 {
+            let vx = g.rng.signed() * 12.0
+            add_bit(mut g, Bit { kind: if g.rng.unit() < 0.5 { BIT_FIRE } else { BIT_SMOKE }, x: l.x, y: l.y, vx, vy: -20.0, life: 0.5, span: 0.5, size: 5.0, color: 0xFFC05018 })
+        }
+        if l.t >= l.fall_s {
+            swap_drop(mut g.loose, i)
+            if l.y > -30.0 && l.y < 310.0 {
+                g.terrain.scar(l.x, l.y, 15.0, 0xB0100C10)
+                g.terrain.litter(art.parts[part_at(l.part, l.a)], l.x, l.y)
+                burst_fire(mut g, l.x, l.y, 9.0)
+                jolt(mut g, 0.16)
+                play_at(mut g, CLIP_STOMP, l.x, 0.6, 0.15)
+            }
+        } else {
+            g.loose[i] = l
+            i += 1
+        }
+    }
+}
+
+/// Which of a piece's baked turns is nearest to angle `a`.
+pub fn part_at(part: u32, a: f32) -> u64 {
+    let n = std.f32.round(a / 6.28318 * PART_TURNS.to_f32())
+    part.to_u64() * PART_TURNS.to_u64() + std.f32.rem_euclid(n, PART_TURNS.to_f32()).to_u64() % PART_TURNS.to_u64()
+}
+
+/// The knee of a leg from hip to foot with bones `a` and `b`, bent away from the middle of the hull.
+pub fn knee(hx: f32, hy: f32, fx: f32, fy: f32, a: f32, b: f32, side: f32) -> (f32, f32) {
+    let dx = fx - hx
+    let dy = fy - hy
+    let d = std.f32.clamp(std.f32.hypot(dx, dy), 4.0, (a + b) * 0.995)
+    let m = (d * d + a * a - b * b) / (2.0 * d)
+    let h = std.f32.sqrt(std.f32.max(a * a - m * m, 0.0))
+    let len = std.f32.max(std.f32.hypot(dx, dy), 0.01)
+    let ux = dx / len
+    let uy = dy / len
+    // Of the two ways to bend, the one further out and up
+    let one = (hx + ux * m - uy * h, hy + uy * m + ux * h)
+    let two = (hx + ux * m + uy * h, hy + uy * m - ux * h)
+    if one.0 * side - one.1 * 0.5 > two.0 * side - two.1 * 0.5 { one } else { two }
+}

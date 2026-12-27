@@ -1,0 +1,1345 @@
+/// Checks the rules players feel but cannot see: grace periods, buffers, switches and fairness.
+namespace bloodrun
+
+priv fn playing() -> (Game, Art) {
+    let art = bake_art()
+    let g = Game.new(5)
+    start_run(mut g, art, 0)
+    g.ship.mercy = 0.0
+    (move g, move art)
+}
+
+priv fn run_steps(mut g: Game, art: Art, keys: u32, n: u32) {
+    for _ in 0..n { g.step(art, keys) }
+}
+
+test "the ship moves on the first step after a press and stops within 0.05 s" {
+    let (g, art) = playing()
+    let x = g.ship.x
+    g.step(art, KEY_RIGHT)
+    assert g.ship.x > x
+    run_steps(mut g, art, KEY_RIGHT, 10)
+    assert g.ship.vx == SHIP_SPEED_PX_S
+    run_steps(mut g, art, 0, 3)
+    assert g.ship.vx == 0.0
+}
+
+test "the newest direction wins while both keys are down" {
+    let (g, art) = playing()
+    run_steps(mut g, art, KEY_LEFT, 5)
+    run_steps(mut g, art, KEY_LEFT | KEY_RIGHT, 8)
+    assert g.ship.vx > 0.0
+    run_steps(mut g, art, KEY_LEFT, 8)
+    assert g.ship.vx < 0.0
+}
+
+test "diagonal flight is no faster than straight flight" {
+    let (g, art) = playing()
+    run_steps(mut g, art, KEY_LEFT | KEY_UP, 10)
+    let speed = std.f32.hypot(g.ship.vx, g.ship.vy)
+    assert std.f32.abs(speed - SHIP_SPEED_PX_S) < 1.0
+}
+
+test "a second hit inside the mercy window does nothing, and one after it lands" {
+    let (g, art) = playing()
+    assert hurt_ship(mut g, 10.0, "A TEST")
+    assert g.ship.life == 90.0
+    assert !hurt_ship(mut g, 10.0, "A TEST")
+    g.ship.mercy = 0.0
+    assert hurt_ship(mut g, 10.0, "A TEST")
+    assert g.ship.life == 80.0
+}
+
+test "a healthy ship survives one huge blow, a weak one does not" {
+    let (g, art) = playing()
+    assert hurt_ship(mut g, 500.0, "A TEST")
+    assert g.ship.life == 1.0 && g.mode is .Playing
+    g.ship.mercy = 0.0
+    assert hurt_ship(mut g, 5.0, "A TEST")
+    assert g.mode is .Dying
+}
+
+test "death costs a life and one organ, and control returns within a second and a half" {
+    let (g, art) = playing()
+    grow(mut g, ORGAN_EYE)
+    g.ship.life = 5.0
+    assert hurt_ship(mut g, 50.0, "A TEST")
+    assert g.organs.eye == 0
+    assert g.drops.len() == 1 && g.drops[0].kind == ORGAN_EYE
+    let n: u32 = 0
+    while g.mode is .Dying && n < 300 {
+        g.step(art, 0)
+        n += 1
+    }
+    assert g.mode is .Playing
+    assert g.lives == LIVES - 1
+    assert n < 90
+}
+
+test "the nova refuses out loud without blood, and spends it all when full" {
+    let (g, art) = playing()
+    g.cues.clear()
+    g.step(art, KEY_NOVA)
+    assert g.cues.len() == 1 && g.cues[0].clip == CLIP_NO
+    g.step(art, 0)
+    g.ship.blood = BLOOD_MAX
+    for i in 0..30u32 { g.foe_shots.push(FoeShot { x: 20.0 + i.to_f32() * 11.0, y: 20.0, vx: 0.0, vy: 0.0 }) }
+    g.step(art, KEY_NOVA)
+    assert g.ship.blood == 0.0
+    run_steps(mut g, art, 0, 60)
+    assert g.foe_shots.len() == 0
+}
+
+test "taking one organ of a pair kills the other" {
+    let (g, art) = playing()
+    g.ship.y = 180.0
+    g.drops.push(OrganDrop { kind: ORGAN_MAW, x: g.ship.x, y: g.ship.y, pair: 9, t: ORGAN_CHOICE_DELAY_S })
+    g.drops.push(OrganDrop { kind: ORGAN_HEART, x: g.ship.x + 100.0, y: g.ship.y, pair: 9 })
+    g.step(art, 0)
+    assert g.organs.maw == 1 && g.organs.heart == 0
+    assert g.drops.len() == 0
+}
+
+test "foes above the screen cannot be hurt" {
+    let (g, art) = playing()
+    spawn_foe(mut g, CARRIER, 192.0, -20.0)
+    g.shots.push(Shot { kind: SHOT_BOLT, x: 192.0, y: -4.0, vx: 0.0, vy: -10.0, damage: 10.0 })
+    g.step(art, 0)
+    assert g.foes[0].life == g.foes[0].life_max
+}
+
+test "the gore switch removes every drop of blood" {
+    let (g, art) = playing()
+    g.feel.gore = false
+    burst_gore(mut g, 100.0, 100.0, 0.0, 80, 20, false)
+    assert g.blood.len() == 0
+    for b in g.bits { assert b.kind != BIT_MIST }
+    for b in g.gibs { assert b.kind < GIB_MEAT }
+}
+
+test "gore climbs from world to world" {
+    let (g, art) = playing()
+    let before = g.gore()
+    g.depth = 1.0
+    let middle = g.gore()
+    g.depth = 2.7
+    assert before < middle && middle < g.gore()
+}
+
+test "the same seed and keys give the same run" {
+    let (a, art) = playing()
+    let (b, art2) = playing()
+    for keys in [KEY_FIRE | KEY_LEFT, KEY_FIRE] {
+        run_steps(mut a, art, keys, 30)
+        run_steps(mut b, art2, keys, 30)
+    }
+    run_steps(mut a, art, KEY_FIRE, 900)
+    run_steps(mut b, art2, KEY_FIRE, 900)
+    assert a.score == b.score && a.kills > 0
+    assert a.ship.life == b.ship.life && a.bits.len() == b.bits.len()
+}
+
+test "pause freezes the world" {
+    let (g, art) = playing()
+    g.step(art, KEY_PAUSE)
+    let t = g.t
+    run_steps(mut g, art, KEY_RIGHT, 30)
+    assert g.t == t && g.ship.x == 192.0
+}
+
+test "colour adding stops at white" {
+    assert add_rgb(0xFFF0F0F0, 0xFF202020) == 0xFFFFFFFF
+    assert add_rgb(0xFF102030, 0xFF010203) == 0xFF112233
+}
+
+test "blood thrown up lands and stops, and hard-thrown blood reaches the glass" {
+    let (g, art) = playing()
+    g.ship.x = 20.0
+    g.blood.push(Drop { x: 200.0, y: 100.0, z: 10.0, vx: 0.0, vy: 0.0, vz: 60.0, r: 1.5 })
+    for _ in 0..60u32 { step_blood(mut g, STEP_S) }
+    assert g.blood.len() == 0 && g.lens.is_clean()
+    g.blood.push(Drop { x: 200.0, y: 100.0, z: 10.0, vx: 0.0, vy: 0.0, vz: 400.0, r: 1.5 })
+    for _ in 0..60u32 { step_blood(mut g, STEP_S) }
+    assert !g.lens.is_clean()
+}
+
+test "blood on the glass runs off and dries" {
+    let l = Lens.new()
+    let rng = Rng {}
+    l.hit(mut rng, 100.0, 60.0, 5.0)
+    for _ in 0..600u32 { l.step(STEP_S) }
+    assert l.is_clean()
+}
+
+test "the glass switch keeps the glass clean" {
+    let (g, art) = playing()
+    g.feel.glass = false
+    splatter_glass(mut g, 12.0)
+    assert g.lens.is_clean()
+}
+
+test "the first run opens with the briefing, which can be skipped, and later runs do not" {
+    let art = bake_art()
+    let g = Game.new(5)
+    g.step(art, KEY_FIRE)
+    assert g.mode is .Briefing
+    g.step(art, 0)
+    g.step(art, KEY_PAUSE)
+    assert g.mode is .Playing && !g.paused
+    g.mode = .Title
+    g.step(art, 0)
+    g.step(art, KEY_FIRE)
+    assert g.mode is .Playing
+}
+
+priv fn with_maw() -> (Game, Art) {
+    let (g, art) = playing()
+    grow(mut g, ORGAN_MAW)
+    g.ship.life = 70.0
+    (move g, move art)
+}
+
+test "flying head-on into small prey eats it, unhurt, and pays life and score once" {
+    let (g, art) = with_maw()
+    spawn_foe(mut g, TICK, g.ship.x, g.ship.y - 80.0)
+    let i = g.foes.len() - 1
+    g.foes[i].t = 0.95
+    for _ in 0..40u32 { g.step(art, KEY_UP) }
+    assert g.kills == 1
+    assert g.ship.life >= 74.0 && g.ship.life < 77.0
+    assert g.ship.mercy == 0.0
+}
+
+test "small prey from behind still rams the ship" {
+    let (g, art) = with_maw()
+    spawn_foe(mut g, SKULL, g.ship.x, g.ship.y + 8.0)
+    g.step(art, 0)
+    assert g.ship.life < 70.0
+}
+
+test "a boss in the jaws is hurt but feeds nobody" {
+    let (g, art) = with_maw()
+    g.ship.y = 118.0
+    g.ship.mercy = 99.0
+    spawn_foe(mut g, WARDEN, 192.0, 70.0)
+    run_steps(mut g, art, 0, 120)
+    assert g.foes[0].life < g.foes[0].life_max
+    assert g.ship.life == 70.0
+}
+
+test "a feast heals no more than the ship can stomach" {
+    let (g, art) = with_maw()
+    g.ship.life = 20.0
+    for _ in 0..16u32 { spawn_foe(mut g, WORM, g.ship.x, g.ship.y - 24.0) }
+    g.step(art, 0)
+    assert g.kills == 16
+    assert g.ship.life <= 20.0 + EAT_HEAL_MAX
+}
+
+test "a fresh pair waits before it can be taken, a torn-out organ does not" {
+    let (g, art) = playing()
+    g.ship.y = 180.0
+    g.drops.push(OrganDrop { kind: ORGAN_EYE, x: g.ship.x, y: g.ship.y, pair: 4 })
+    g.step(art, 0)
+    assert g.organs.eye == 0
+    run_steps(mut g, art, 0, 25)
+    assert g.organs.eye == 1
+    g.drops.push(OrganDrop { kind: ORGAN_HEART, x: g.ship.x, y: g.ship.y })
+    run_steps(mut g, art, 0, 6)
+    assert g.organs.heart == 1
+}
+
+test "organs come to rest where their labels can be read" {
+    let (g, art) = playing()
+    g.ship.x = 20.0
+    g.drops.push(OrganDrop { kind: ORGAN_EYE, x: 300.0, y: 40.0, pair: 4 })
+    run_steps(mut g, art, 0, 900)
+    assert g.drops[0].y == ORGAN_REST_Y_PX
+}
+
+test "the marked core is the spot that can be hurt" {
+    let (g, art) = playing()
+    g.foe_shots.push(FoeShot { x: g.ship.x + 12.0, y: g.ship.y, vx: 0.0, vy: 0.0 })
+    g.step(art, 0)
+    assert g.ship.life == LIFE_MAX
+    let c = Canvas.new(PIXEL_W, PIXEL_H)
+    g.feel.shake = false
+    // The middle of the ring is white, even on a frame where a hit makes the ship blink out
+    g.ship.mercy = 1.0
+    for _ in 0..4u32 {
+        g.step(art, 0)
+        draw_game(g, art, mut c)
+        let p = c.px[((g.ship.y * RES_F).to_i32() * PIXEL_W + (g.ship.x * RES_F).to_i32()).to_u64()]
+        assert p & 0xFF > 150 && (p >> 8) & 0xFF > 150
+    }
+    g.foe_shots.push(FoeShot { x: g.ship.x, y: g.ship.y, vx: 0.0, vy: 0.0 })
+    g.ship.mercy = 0.0
+    g.step(art, 0)
+    assert g.ship.life < LIFE_MAX
+}
+
+test "prey that charges in from the side rams, even level with the nose" {
+    let (g, art) = with_maw()
+    spawn_foe(mut g, SKULL, g.ship.x + 24.0, g.ship.y - 5.0)
+    g.foes[0].phase = 1
+    g.foes[0].vx = -300.0
+    run_steps(mut g, art, 0, 6)
+    assert g.ship.life < 70.0
+}
+
+test "prey is not eaten before it can be seen" {
+    let (g, art) = with_maw()
+    g.ship.y = 24.0
+    spawn_foe(mut g, DART, g.ship.x, -22.0)
+    g.step(art, 0)
+    assert g.kills == 0 && g.ship.life == 70.0
+}
+
+test "taking from two pairs at once kills both twins" {
+    let (g, art) = playing()
+    g.ship.y = 180.0
+    for pair in 5..7u32 {
+        g.drops.push(OrganDrop { kind: ORGAN_EYE, x: g.ship.x, y: g.ship.y, pair, t: 1.0 })
+        g.drops.push(OrganDrop { kind: ORGAN_HEART, x: 40.0 * pair.to_f32() - 160.0, y: 60.0, pair, t: 1.0 })
+    }
+    g.step(art, 0)
+    assert g.organs.eye == 2 && g.organs.heart == 0
+    assert g.drops.len() == 0
+}
+
+test "an organ torn out at the wall drops where its label fits" {
+    let (g, art) = playing()
+    grow(mut g, ORGAN_TENTACLE)
+    g.ship.x = 14.0
+    g.ship.life = 5.0
+    assert hurt_ship(mut g, 50.0, "A TEST")
+    assert g.drops[0].x >= 32.0
+}
+
+test "a pair dropped at the very bottom appears where its labels can be read" {
+    let (g, art) = playing()
+    g.ship.x = 20.0
+    spawn_foe(mut g, CARRIER, 192.0, 288.0)
+    hurt_foe(mut g, 0, 9999.0, false)
+    g.step(art, 0)
+    assert g.drops.len() == 2
+    for p in g.drops { assert p.y <= ORGAN_REST_Y_PX }
+}
+
+test "the maw chews nothing above the screen" {
+    let (g, art) = with_maw()
+    g.ship.y = 24.0
+    spawn_foe(mut g, IMP, g.ship.x, -20.0)
+    g.foes[0].life = 1.0
+    g.step(art, 0)
+    assert g.kills == 0
+}
+
+test "the hit point shows over the bars in both bottom corners" {
+    let (g, art) = playing()
+    let c = Canvas.new(PIXEL_W, PIXEL_H)
+    g.feel.shake = false
+    g.ship.blood = BLOOD_MAX
+    // At these two places a letter would cover the very middle of the ring
+    for x in [15.0f32, 342.0] {
+        g.ship.x = x
+        g.ship.y = 268.0
+        draw_game(g, art, mut c)
+        let p = c.px[((g.ship.y * RES_F).to_i32() * PIXEL_W + (g.ship.x * RES_F).to_i32()).to_u64()]
+        // White, or as near as a faint core over dark steel gets: never the red of the lettering
+        assert p & 0xFF > 150 && (p >> 8) & 0xFF > 150
+    }
+}
+
+test "a bone shard goes through three foes and hurts each once" {
+    let (g, art) = playing()
+    for i in 0..4u32 { spawn_foe(mut g, TURRET, 192.0, 170.0 - i.to_f32() * 36.0) }
+    g.shots.push(Shot { kind: SHOT_BONE, x: 192.0, y: 200.0, vx: 0.0, vy: -420.0, damage: 10.0, pierce: 2 })
+    run_steps(mut g, art, 0, 30)
+    assert g.shots.len() == 0
+    let full = g.foes[3].life_max
+    assert g.foes[0].life == full - 10.0 && g.foes[1].life == full - 10.0 && g.foes[2].life == full - 10.0
+    assert g.foes[3].life == full
+}
+
+test "a nova pressed a moment before the meter fills goes off when it does, once" {
+    let (g, art) = playing()
+    g.ship.blood = 99.0
+    g.cues.clear()
+    g.step(art, KEY_NOVA)
+    assert g.ship.blood == 99.0 && g.cues.len() == 0
+    run_steps(mut g, art, 0, 3)
+    g.ship.blood = BLOOD_MAX
+    g.step(art, 0)
+    assert g.ship.blood == 0.0
+    g.ship.blood = BLOOD_MAX
+    run_steps(mut g, art, 0, 20)
+    assert g.ship.blood == BLOOD_MAX
+}
+
+test "a held nova press is refused once when time runs out, and pausing drops it" {
+    let (g, art) = playing()
+    g.ship.blood = 97.0
+    g.cues.clear()
+    g.step(art, KEY_NOVA)
+    run_steps(mut g, art, 0, 20)
+    let refusals: u32 = 0
+    for q in g.cues { if q.clip == CLIP_NO { refusals += 1 } }
+    assert refusals == 1
+    g.step(art, KEY_NOVA)
+    g.step(art, KEY_PAUSE)
+    g.step(art, 0)
+    g.step(art, KEY_PAUSE)
+    g.ship.blood = BLOOD_MAX
+    run_steps(mut g, art, 0, 5)
+    assert g.ship.blood == BLOOD_MAX
+}
+
+test "no words hide an enemy shot, but the pause screen does" {
+    let (g, art) = playing()
+    let c = Canvas.new(PIXEL_W, PIXEL_H)
+    g.feel.shake = false
+    run_steps(mut g, art, 0, 45)
+    g.score = 88888
+    g.shown_score = 88888.0
+    spawn_foe(mut g, WARDEN, 192.0, -60.0)
+    g.foe_shots.clear()
+    // Under the radio box, the banner, the boss bar and the score
+    let spots: [(f32, f32); 4] = [(100.0, 30.0), (192.0, 100.0), (150.0, 20.0), (350.0, 14.0)]
+    for p in spots { g.foe_shots.push(FoeShot { x: p.0, y: p.1, vx: 0.0, vy: 0.0 }) }
+    assert g.call_t > 0.0 && g.banner_t > 0.0
+    draw_game(g, art, mut c)
+    for p in spots { assert c.px[((p.1 * RES_F).to_i32() * PIXEL_W + (p.0 * RES_F).to_i32()).to_u64()] == 0xFFFFFFFF }
+    g.paused = true
+    draw_game(g, art, mut c)
+    for p in spots { assert c.px[((p.1 * RES_F).to_i32() * PIXEL_W + (p.0 * RES_F).to_i32()).to_u64()] != 0xFFFFFFFF }
+}
+
+test "holding the precise key slows the ship on the very next step, and letting go frees it" {
+    let (g, art) = playing()
+    run_steps(mut g, art, KEY_RIGHT, 10)
+    assert g.ship.vx == SHIP_SPEED_PX_S
+    g.step(art, KEY_RIGHT | KEY_PRECISE)
+    assert g.ship.vx == SHIP_PRECISE_PX_S
+    run_steps(mut g, art, KEY_RIGHT | KEY_UP | KEY_PRECISE, 10)
+    assert std.f32.abs(std.f32.hypot(g.ship.vx, g.ship.vy) - SHIP_PRECISE_PX_S) < 1.0
+    run_steps(mut g, art, KEY_RIGHT, 6)
+    assert g.ship.vx == SHIP_SPEED_PX_S
+}
+
+test "a boss bleeds once for each twentieth of its life, and others do not" {
+    let (g, art) = playing()
+    spawn_foe(mut g, WARDEN, 192.0, 60.0)
+    let full = g.foes[0].life_max
+    hurt_foe(mut g, 0, full * 0.06, true)
+    assert g.orbs.len() == BOSS_BLEED_ORBS
+    hurt_foe(mut g, 0, full * 0.005, true)
+    assert g.orbs.len() == BOSS_BLEED_ORBS
+    hurt_foe(mut g, 0, full * 0.11, true)
+    assert g.orbs.len() == BOSS_BLEED_ORBS * 3
+    for o in g.orbs { assert o.vy > 0.0 }
+    spawn_foe(mut g, CARRIER, 100.0, 60.0)
+    hurt_foe(mut g, 1, 100.0, true)
+    assert g.orbs.len() == BOSS_BLEED_ORBS * 3
+}
+
+test "the music follows the fight: stage, silence, boss, second form, silence, story" {
+    let (g, art) = playing()
+    assert pick_song(g).0 == 0
+    g.stage_t = STAGE_S - 1.0
+    let (song, calm, fury) = pick_song(g)
+    assert song == 0 && calm == 0.0 && fury == 0.0
+    g.boss_seen = true
+    spawn_foe(mut g, WARDEN, 192.0, 60.0)
+    assert pick_song(g).0 == SONG_BOSS && pick_song(g).2 == 0.0
+    g.foes[0].phase = 1000
+    assert pick_song(g).2 > 0.0
+    g.boss_dead_t = 0.5
+    assert pick_song(g).1 == 0.0
+    g.boss_dead_t = FALL_END_S
+    assert pick_song(g).0 == SONG_VICTORY
+    g.mode = .Descent
+    assert pick_song(g).0 == SONG_VICTORY && pick_song(g).1 > 0.5
+}
+
+test "every song composes fast, loops cleanly in real time, and stays non-silent and unclipped" {
+    let mood = MusicMood {}
+    for n in 0..SONGS {
+        let sc = compose(n)
+        assert sc.bars > 0 && sc.events.len() > 20
+        // Events must be sorted by beat and inside the loop length
+        let total = (sc.bars * 4).to_f32()
+        let prev: f32 = -1.0
+        for ev in sc.events {
+            assert ev.beat >= prev && ev.beat < total
+            prev = ev.beat
+        }
+        let has_fury = sc.has_fury
+        let eng = MusicEngine.new(move sc)
+        let top: f32 = 0.0
+        let sum: f32 = 0.0
+        let samples: u64 = 32000 * 3
+        for _ in 0..samples {
+            let (l, r) = eng.step(mood, 1.0, if has_fury { 0.6 } else { 0.0 })
+            let m = std.f32.max(std.f32.abs(l), std.f32.abs(r))
+            if m > top { top = m }
+            sum += (l * l + r * r) * 0.5
+        }
+        let rms = std.f32.sqrt(sum / samples.to_f32())
+        assert rms > 0.04 && top > 0.15 && top <= 1.05
+    }
+}
+
+test "live music reacts to danger, pause muffling, slow motion, and big impacts" {
+    // High danger opens synth filters (more high-frequency energy) and pushes tempo forward
+    let calm_eng = MusicEngine.new(compose(0))
+    let hot_eng = MusicEngine.new(compose(0))
+    let calm_mood = MusicMood {}
+    let hot_mood = MusicMood { danger: 1.0, boss_rage: 1.0, chain: 10, nova_ready: true }
+    let calm_hf: f32 = 0.0
+    let hot_hf: f32 = 0.0
+    let prev_c: f32 = 0.0
+    let prev_h: f32 = 0.0
+    for _ in 0..32000u64 {
+        let (cl, _) = calm_eng.step(calm_mood, 0.7, 0.0)
+        let (hl, _) = hot_eng.step(hot_mood, 0.7, 0.0)
+        calm_hf += std.f32.abs(cl - prev_c)
+        hot_hf += std.f32.abs(hl - prev_h)
+        prev_c = cl
+        prev_h = hl
+    }
+    assert hot_eng.beat > calm_eng.beat
+    assert hot_hf > calm_hf * 1.05
+
+    // Muffled (paused) rolls off high frequencies
+    let muf_eng = MusicEngine.new(compose(0))
+    let muf_mood = MusicMood { muffled: 1.0 }
+    let muf_hf: f32 = 0.0
+    let prev_m: f32 = 0.0
+    for _ in 0..32000u64 {
+        let (ml, _) = muf_eng.step(muf_mood, 0.7, 0.0)
+        muf_hf += std.f32.abs(ml - prev_m)
+        prev_m = ml
+    }
+    assert muf_hf < calm_hf * 0.5
+
+    // Impact fill injects audible live percussion even on a quiet bar
+    let imp_eng = MusicEngine.new(compose(SONG_NOIR))
+    imp_eng.on_impact(true)
+    let peak: f32 = 0.0
+    for _ in 0..16000u64 {
+        let (l, r) = imp_eng.step(calm_mood, 0.7, 0.0)
+        peak = std.f32.max(peak, std.f32.max(std.f32.abs(l), std.f32.abs(r)))
+    }
+    assert peak > 0.08
+}
+
+test "the wall of teeth always leaves a gap wide enough for the ship, near enough to reach" {
+    let (g, art) = playing()
+    for turn in 0..12u32 {
+        g.foes.clear()
+        g.foe_shots.clear()
+        g.ship.mercy = 99.0
+        g.ship.x = 14.0 + turn.to_f32() * 32.0
+        spawn_foe(mut g, GULLET, 192.0, 60.0)
+        g.foes[0].life = g.foes[0].life_max * 0.4
+        g.foes[0].phase = 1000
+        g.foes[0].wait = 99.0
+        g.foes[0].rage_wait = 0.0
+        g.step(art, 0)
+        let reach: f32 = 999.0
+        for i in 0..37u32 {
+            let x = 14.0 + i.to_f32() * 9.8
+            let clear = true
+            for b in g.foe_shots { if std.f32.abs(b.x - x) < b.r + HURT_RADIUS_PX + 8.0 { clear = false } }
+            if clear { reach = std.f32.min(reach, std.f32.abs(x - g.ship.x)) }
+        }
+        assert g.foe_shots.len() > 12
+        assert reach < 100.0
+    }
+}
+
+/// Checks that `g` looks the same drawn whole and drawn in bands, pixel for pixel.
+priv fn assert_same_in_bands(g: Game, art: Art) needs { std.tasks.Tasks } {
+    let whole = Canvas.new(PIXEL_W, PIXEL_H)
+    draw_game(g, art, mut whole)
+    for count in [3i32, 8, 13] {
+        let s = Screen.with_bands(count)
+        s.draw(g, art)
+        assert s.px.len() == whole.px.len()
+        assert s.px == whole.px
+    }
+}
+
+test "several cores draw the very same picture as one: play, gore on the glass, bosses" {
+    provide { std.tasks.PoolTasks } {
+        let art = bake_art()
+        for stage in 0..WORLDS {
+            let g = Game.new(5)
+            start_run(mut g, art, stage)
+            for _ in 0..4u32 {
+                g.ship.mercy = 9.0
+                run_steps(mut g, art, KEY_FIRE | KEY_LEFT, 90)
+                g.ship.mercy = 9.0
+                run_steps(mut g, art, KEY_FIRE | KEY_RIGHT, 90)
+                assert_same_in_bands(g, art)
+            }
+            splatter_glass(mut g, 12.0)
+            g.lens.smack(mut g.rng, GIB_EYE, 120.0, 100.0)
+            spawn_foe(mut g, WARDEN + stage, 192.0, 70.0)
+            hurt_foe(mut g, g.foes.len() - 1, 6000.0, true)
+            g.ship.mercy = 9.0
+            run_steps(mut g, art, KEY_FIRE, 25)
+            assert !g.lens.is_dry()
+            assert_same_in_bands(g, art)
+        }
+    }
+}
+
+test "several cores draw the title, the story, the ending and the menus the same as one" {
+    provide { std.tasks.PoolTasks } {
+        let art = bake_art()
+        let g = Game.new(5)
+        g.best = 1234
+        g.t = 3.7
+        assert_same_in_bands(g, art)
+        g.mode = .Briefing
+        for card in 0..CARDS {
+            g.card = card
+            g.mode_t = 2.0
+            assert_same_in_bands(g, art)
+        }
+        g.mode = .Victory
+        g.mode_t = 8.0
+        assert_same_in_bands(g, art)
+        start_run(mut g, art, 1)
+        run_steps(mut g, art, 0, 30)
+        g.paused = true
+        assert_same_in_bands(g, art)
+        g.paused = false
+        g.mode = .GameOver
+        assert_same_in_bands(g, art)
+    }
+}
+
+test "the best score survives a restart, and a missing or broken file counts as none" {
+    provide { std.sys.MemFs } {
+        let path = best_score_path("/home")
+        assert load_best_score(path) == 0
+        save_best_score(path, 192654)?
+        assert load_best_score(path) == 192654
+        std.sys.write_text(path, "garbage")?
+        assert load_best_score(path) == 0
+    }
+}
+
+test "only a higher score is a new best, and a new run starts without one" {
+    let (g, art) = playing()
+    g.best = 100
+    g.score = 100
+    settle_score(mut g)
+    assert !g.new_best
+    g.score = 101
+    settle_score(mut g)
+    assert g.new_best && g.best == 101
+    start_run(mut g, art, 0)
+    assert !g.new_best && g.best == 101
+}
+
+priv fn brightness(c: Canvas, x: i32, y: i32) -> u32 {
+    let sum: u32 = 0
+    for yy in y * RES..y * RES + 16 {
+        for xx in x * RES..x * RES + 16 {
+            let p = c.px[c.index(xx, yy)]
+            sum += ((p >> 16) & 0xFF) + ((p >> 8) & 0xFF) + (p & 0xFF)
+        }
+    }
+    sum
+}
+
+test "a blast lights the street around it, fades away, and leaves the far side dark" {
+    let (g, art) = playing()
+    g.feel.shake = false
+    let dark = Canvas.new(PIXEL_W, PIXEL_H)
+    let c = Canvas.new(PIXEL_W, PIXEL_H)
+    draw_game(g, art, mut dark)
+    flash_at(mut g, 100.0, 150.0, 80.0, 0xFFFF9040, 1.8, 0.5)
+    draw_game(g, art, mut c)
+    assert brightness(c, 110, 160) > brightness(dark, 110, 160) * 5 / 4
+    assert brightness(c, 320, 150) == brightness(dark, 320, 150)
+    step_flashes(mut g, 0.6)
+    assert g.flashes.len() == 0
+    draw_game(g, art, mut c)
+    assert c.px == dark.px
+}
+
+test "light never burns out to white, and the switch turns it off" {
+    let (g, art) = playing()
+    g.feel.shake = false
+    let c = Canvas.new(PIXEL_W, PIXEL_H)
+    for _ in 0..30u32 { flash_at(mut g, 192.0, 120.0, 200.0, 0xFFFFFFFF, 2.0, 0.5) }
+    let m = LightMap.new()
+    gather_lights(g, mut m)
+    for i in 0..c.px.len() { c.px[i] = 0xFF202020 }
+    m.shine_on(mut c)
+    for p in c.px { assert p & 0xFF < 150 }
+    g.feel.light = false
+    gather_lights(g, mut m)
+    assert !m.lit
+}
+
+test "every street scene fits in its picture, and moves" {
+    for kind in 0..SCENE_KINDS {
+        let a = bake_scene(Scene { kind, x: 0.0, y: 0.0, size: 1.6, p: 0.3, id: 37 + kind }, 0.4, true)
+        let b = bake_scene(Scene { kind, x: 0.0, y: 0.0, size: 1.6, p: 0.6, id: 37 + kind }, 1.1, true)
+        let drawn: u32 = 0
+        for p in a.px { if p != 0 { drawn += 1 } }
+        assert drawn > 200
+        assert a.px != b.px
+    }
+}
+
+priv fn red_pixels(s: Sprite) -> u32 {
+    let n: u32 = 0
+    for p in s.px { if (p >> 16) & 0xFF > ((p >> 8) & 0xFF) * 3 + 20 && (p >> 16) & 0xFF > (p & 0xFF) * 2 { n += 1 } }
+    n
+}
+
+test "without gore the people below shed no blood" {
+    for kind in [0u32, 1, 2, 7, 8, 20] {
+        let s = Scene { kind, x: 0.0, y: 0.0, size: 1.6, p: 0.8, id: 5 }
+        assert red_pixels(bake_scene(s, 1.0, false)) < red_pixels(bake_scene(s, 1.0, true))
+    }
+}
+
+priv fn in_foundry() -> (Game, Art) {
+    let art = bake_art()
+    let g = Game.new(5)
+    start_run(mut g, art, WORLD_FOUNDRY)
+    g.gaze.rest = 0.0
+    (move g, move art)
+}
+
+test "the Gaze can always be outrun, and catches only those who stay in it" {
+    assert GAZE_SPEED_PX_S < SHIP_SPEED_PX_S * 0.5
+    let (g, art) = in_foundry()
+    g.ship.mercy = 99.0
+    g.gaze = Gaze { x: g.ship.x, y: g.ship.y, rest: 0.0 }
+    let steps = (GAZE_LIMIT_S / STEP_S).to_u32()
+    run_steps(mut g, art, 0, steps - 3)
+    assert g.foe_shots.len() == 0 && g.gaze.seen > 0.0
+    run_steps(mut g, art, 0, 6)
+    assert g.foe_shots.len() == 7
+    // It looks away afterwards, and comes back from above
+    assert g.gaze.rest > 0.0 && g.gaze.y < 0.0
+    for b in g.foe_shots { assert b.y < 20.0 }
+}
+
+test "slipping out of the Gaze in time costs nothing" {
+    let (g, art) = in_foundry()
+    g.gaze = Gaze { x: g.ship.x, y: g.ship.y, rest: 0.0 }
+    run_steps(mut g, art, 0, 25)
+    run_steps(mut g, art, KEY_LEFT, 40)
+    assert g.gaze.seen < 0.2
+    assert g.foe_shots.len() == 0
+}
+
+test "a spider tank fires along the line it showed, not at where you went" {
+    let (g, art) = playing()
+    g.ship.mercy = 99.0
+    spawn_foe(mut g, SPIDER, 192.0, 60.0)
+    g.foes[0].t = 4.6
+    run_steps(mut g, art, KEY_RIGHT, 12)
+    assert g.foes[0].phase == 1
+    let line = g.foes[0].line
+    let aim_shown = g.foe_shots.len()
+    run_steps(mut g, art, KEY_LEFT, 45)
+    assert aim_shown == 0 && g.foe_shots.len() == 9
+    for b in g.foe_shots { assert std.f32.abs(std.f32.atan2(b.vy, b.vx) - line) < 0.01 }
+}
+
+test "every world has its waves, its boss, its songs and six roofs" {
+    let art = bake_art()
+    assert art.props.len() == (WORLDS * 6).to_u64()
+    assert WARDEN + WORLDS == FOE_KINDS && SONG_BOSS + WORLDS == SONG_VICTORY && SONG_VICTORY + 1 == SONGS
+    for world in 0..WORLDS {
+        assert stage_waves(world).len() >= 12
+        let machines: u32 = 0
+        for w in stage_waves(world) {
+            assert w.kind < WARDEN
+            if w.kind == STALKER || w.kind == SPIDER || w.kind == WARLORD { machines += w.count }
+        }
+        assert machines >= 2
+    }
+}
+
+test "the last boss ends the story and the others open the way down" {
+    let (g, art) = playing()
+    for world in 0..WORLDS {
+        start_run(mut g, art, world)
+        g.boss_seen = true
+        g.boss_dead_t = FALL_END_S
+        g.step(art, 0)
+        if world + 1 == WORLDS { assert g.mode is .Victory } else { assert g.mode is .Descent }
+    }
+}
+
+/// Which way the dark of an eye lies from its middle, as drawn: the average place of its near-black pixels.
+priv fn pupil_side(c: Canvas, x: f32, y: f32, r: f32) -> (f32, f32) {
+    let sx: f32 = 0.0
+    let sy: f32 = 0.0
+    let n: f32 = 0.0
+    let reach = (r * RES_F).to_i32()
+    for dy in - reach..reach + 1 {
+        for dx in - reach..reach + 1 {
+            let p = c.px[c.index((x * RES_F).to_i32() + dx, (y * RES_F).to_i32() + dy)]
+            if dx * dx + dy * dy < reach * reach && (p >> 16) & 0xFF < 24 && (p >> 8) & 0xFF < 24 && p & 0xFF < 24 {
+                sx += dx.to_f32()
+                sy += dy.to_f32()
+                n += 1.0
+            }
+        }
+    }
+    (sx / std.f32.max(n, 1.0), sy / std.f32.max(n, 1.0))
+}
+
+test "an eye lying in the street follows the ship from side to side" {
+    let (g, art) = playing()
+    g.feel.shake = false
+    g.feel.light = false
+    // Look for bare street, away from roofs
+    g.terrain.drop_eye(192.0, 120.0, 6.0)
+    let c = Canvas.new(PIXEL_W, PIXEL_H)
+    let last: f32 = -99.0
+    for x in [40.0f32, 192.0, 344.0] {
+        g.ship.x = x
+        c.eyeball(192.0, 120.0, 6.0, 0.0, 0.0, 0xFF4A6A8A, 0.0)
+        g.terrain.draw(art, mut c, CityView { time: 0.0, depth: 0.0, look_x: g.ship.x, look_y: 120.0 })
+        let (side, _) = pupil_side(c, 192.0, 120.0, 6.0)
+        assert side > last + 1.0
+        last = side
+    }
+}
+
+test "looking gives a direction no longer than one, and none at all at the thing itself" {
+    let (x, y) = look_towards(10.0, 10.0, 300.0, 10.0)
+    assert x == 1.0 && y == 0.0
+    let (a, b) = look_towards(50.0, 50.0, 50.0, 50.0)
+    assert a == 0.0 && b == 0.0
+}
+
+test "lost eyes are forgotten once they scroll away, and never pile up" {
+    let (g, art) = playing()
+    for i in 0..60u32 { g.terrain.drop_eye(100.0 + i.to_f32(), 100.0, 2.6) }
+    assert g.terrain.lost_eye_count() == 40
+    g.terrain.advance(400.0, 0.0)
+    assert g.terrain.lost_eye_count() == 0
+}
+
+test "a boss burns, falls silent and goes up, and only then drops its organs" {
+    let (g, art) = playing()
+    g.ship.mercy = 99.0
+    g.boss_seen = true
+    spawn_foe(mut g, WARDEN, 192.0, 70.0)
+    hurt_foe(mut g, 0, 999999.0, true)
+    run_steps(mut g, art, 0, 100)
+    assert g.foes.len() == 0 && g.fallen is .Some(_)
+    assert g.drops.len() == 0
+    let steps: u32 = 0
+    while g.drops.len() == 0 && steps < 900 {
+        g.step(art, 0)
+        steps += 1
+    }
+    assert g.drops.len() == 2
+    assert g.boss_dead_t > FALL_BURN_S + FALL_HUSH_S - 0.1 && g.boss_dead_t < FALL_END_S
+    assert g.plumes.len() >= 1
+    while !(g.mode is .Descent) && steps < 2000 {
+        g.step(art, 0)
+        steps += 1
+    }
+    assert g.mode is .Descent && g.stage_bonus > 0
+    // The lap can be cut short, but not at once and not by a held trigger
+    run_steps(mut g, art, KEY_FIRE | KEY_START, 200)
+    assert g.mode_t < LAP_S
+    g.step(art, 0)
+    g.step(art, KEY_START)
+    assert g.mode_t >= LAP_S
+}
+
+test "a bomb gives fair warning, and hits whoever is under it" {
+    let (g, art) = playing()
+    let (x, y) = (g.ship.x, g.ship.y)
+    assert drop_bomb(mut g, x, y)
+    // One at a time
+    assert !drop_bomb(mut g, x, y) && g.bombs.len() == 1
+    spawn_foe(mut g, STALKER, g.ship.x + 20.0, g.ship.y - 10.0)
+    g.foes[0].t = 5.0
+    let foe_life = g.foes[0].life
+    g.ship.mercy = 0.0
+    let life = g.ship.life
+    // A ship at full speed can leave the ring several times over
+    assert SHIP_SPEED_PX_S * BOMB_FALL_S > BOMB_R_PX * 4.0
+    let b = g.bombs[0]
+    detonate(mut g, b.x, b.y, BOMB_R_PX)
+    assert g.ship.life < life && g.foes[0].life < foe_life
+    g.ship.mercy = 0.0
+    let after = g.ship.life
+    detonate(mut g, g.ship.x + BOMB_R_PX + 2.0, g.ship.y, BOMB_R_PX)
+    assert g.ship.life == after
+}
+
+test "the drowned eat blood that lies about, and give back more than they took" {
+    let (g, art) = playing()
+    g.ship.x = 40.0
+    g.ship.mercy = 99.0
+    spawn_foe(mut g, ZOMBIE, 260.0, 80.0)
+    for i in 0..4u32 { g.orbs.push(Orb { x: 262.0, y: 96.0 + i.to_f32() * 4.0, vx: 0.0, vy: 0.0, t: 1.0 }) }
+    let life = g.foes[0].life
+    run_steps(mut g, art, 0, 90)
+    let ate = g.foes[0].phase
+    assert ate >= 2 && g.foes[0].life > life
+    g.orbs.clear()
+    hurt_foe(mut g, 0, 9999.0, true)
+    g.step(art, 0)
+    assert g.orbs.len() >= ate * 2
+}
+
+test "a mosquito steals blood, and gives it back when it is shot down" {
+    let (g, art) = playing()
+    g.ship.blood = 80.0
+    g.ship.mercy = 0.0
+    spawn_foe(mut g, MOSQUITO, g.ship.x, g.ship.y)
+    g.step(art, 0)
+    assert g.ship.blood == 80.0 - MOSQUITO_THEFT
+    assert g.foes[0].phase >= 100
+    g.orbs.clear()
+    g.ship.x = 40.0
+    hurt_foe(mut g, 0, 9999.0, true)
+    // The blow freezes the game for a moment
+    run_steps(mut g, art, 0, 10)
+    assert g.orbs.len() >= 18
+}
+
+priv fn shots_of(g: Game, kind: u8) -> u32 {
+    let n: u32 = 0
+    for s in g.shots { if s.kind == kind { n += 1 } }
+    n
+}
+
+test "each organ arms the ship with something of its own" {
+    for kind in 0..5u32 {
+        let (g, art) = playing()
+        g.ship.mercy = 99.0
+        grow(mut g, kind)
+        grow(mut g, kind)
+        spawn_foe(mut g, BARON, g.ship.x, g.ship.y - 90.0)
+        let seen = false
+        for _ in 0..150u32 {
+            g.step(art, KEY_FIRE)
+            g.ship.mercy = 99.0
+            if match kind { 0 => g.ship.ray_t > 0.0, 1 => shots_of(g, SHOT_SAW) == 2, 2 => shots_of(g, SHOT_BILE) == 3, 3 => g.arcs.len() > 0, _ => shots_of(g, SHOT_WAVE) == 3 } { seen = true }
+        }
+        assert seen
+    }
+}
+
+test "no boss shoots while its name is on the screen" {
+    let art = bake_art()
+    for world in 0..WORLDS {
+        let g = Game.new(5)
+        start_run(mut g, art, world)
+        g.boss_seen = true
+        g.gaze.rest = 99.0
+        g.ship.mercy = 99.0
+        spawn_foe(mut g, WARDEN + world, 192.0, -90.0)
+        run_steps(mut g, art, 0, (BOSS_CARD_S / STEP_S).to_u32() - 2)
+        assert g.foe_shots.len() == 0
+        run_steps(mut g, art, 0, 150)
+        assert g.foe_shots.len() + g.bombs.len() > 0
+    }
+}
+
+test "every organ at every level changes how the ship looks, by a lot" {
+    let art = bake_art()
+    let (g, _) = playing()
+    g.feel.shake = false
+    g.ship.mercy = 0.0
+    let plain = Canvas.new(PIXEL_W, PIXEL_H)
+    draw_ship(g, art, mut plain, 0, 0.0, 0.0)
+    for kind in 0..5u32 {
+        let before = plain.px.clone()
+        g.organs = Organs {}
+        for _ in 0..2u32 {
+            grow(mut g, kind)
+            art.ship = bake_ship(g.organs)
+            let c = Canvas.new(PIXEL_W, PIXEL_H)
+            draw_ship(g, art, mut c, 0, 0.0, 0.0)
+            let changed: u32 = 0
+            for i in 0..c.px.len() { if c.px[i] != before[i] { changed += 1 } }
+            assert changed > 500
+            before = c.px.clone()
+        }
+    }
+}
+
+test "the street and the skyline move by fractions of a pixel, never in jumps" {
+    let art = bake_art()
+    let g = Terrain.new()
+    g.reset(0.0)
+    let view = CityView { time: 0.0, depth: 0.0, sign_light: 0.0 }
+    let a = Canvas.new(PIXEL_W, PIXEL_H)
+    let b = Canvas.new(PIXEL_W, PIXEL_H)
+    g.draw(art, mut a, view)
+    // A quarter of a device pixel
+    g.advance(0.125, 0.0)
+    g.draw(art, mut b, view)
+    assert a.px != b.px
+    draw_skyline(mut a, art, 5.0, 0.0)
+    draw_skyline(mut b, art, 5.02, 0.0)
+    assert a.px != b.px
+}
+
+test "a boss on foot slows the ground down, and the way on speeds it up again" {
+    let (g, art) = playing()
+    start_run(mut g, art, WORLD_WINTER)
+    run_steps(mut g, art, 0, 30)
+    assert g.ground_px_s == SCROLL_PX_S
+    g.boss_seen = true
+    g.ship.mercy = 99.0
+    spawn_foe(mut g, GENERAL, 192.0, 60.0)
+    run_steps(mut g, art, 0, 240)
+    assert g.ground_px_s < SCROLL_PX_S * 0.7
+    g.mode = .Descent
+    g.mode_t = 0.0
+    run_steps(mut g, art, 0, 60)
+    assert g.ground_px_s > SCROLL_PX_S
+}
+
+priv fn with_boss(world: u32) -> (Game, Art) {
+    let art = bake_art()
+    let g = Game.new(5)
+    start_run(mut g, art, world)
+    g.boss_seen = true
+    g.gaze.rest = 99.0
+    spawn_foe(mut g, WARDEN + world, 192.0, 60.0)
+    (move g, move art)
+}
+
+test "a boss's planted foot stays on its spot of ground while the world goes by" {
+    for world in [WORLD_BLEED, WORLD_SWAMP, WORLD_FOUNDRY, WORLD_WINTER] {
+        let (g, art) = with_boss(world)
+        let legs = boss_plan(WARDEN + world).legs.to_u64()
+        assert legs >= 2
+        let steps: [u32; 6] = [0, 0, 0, 0, 0, 0]
+        run_steps(mut g, art, 0, 60)
+        for _ in 0..600u32 {
+            let before = g.rig.feet
+            g.ship.mercy = 9.0
+            g.step(art, 0)
+            let standing: u32 = 0
+            for i in 0..legs {
+                let was = before[i]
+                let now = g.rig.feet[i]
+                if was.t >= 1.0 && now.t >= 1.0 { assert was.gx == now.gx && was.wy == now.wy }
+                if was.t >= 1.0 && now.t < 1.0 { steps[i] = steps[i] + 1 }
+                if now.t >= 1.0 { standing += 1 }
+            }
+            // It never hangs in the air
+            assert standing >= 1
+        }
+        for i in 0..legs { assert steps[i] >= 3 }
+    }
+}
+
+test "the limbs of a boss each move on their own" {
+    for world in 0..WORLDS {
+        let (g, art) = with_boss(world)
+        run_steps(mut g, art, 0, 120)
+        let differ: [u32; 2] = [0, 0]
+        let travel: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for _ in 0..400u32 {
+            let was = g.rig.arms
+            g.ship.mercy = 9.0
+            g.step(art, 0)
+            let a = g.rig.arms
+            for i in 0..4u64 { travel[i] = travel[i] + std.f32.abs(a[i].a - was[i].a) }
+            // Were they mirror images, left and right would add up to nothing
+            for i in 0..2u64 { if std.f32.abs(a[i].a + a[i + 2].a) > 0.08 { differ[i] = differ[i] + 1 } }
+        }
+        for i in 0..4u64 { assert travel[i] > 0.8 }
+        for i in 0..2u64 { assert differ[i] > 200 }
+    }
+}
+
+test "knees bend outward and bones keep their length" {
+    let (kx, ky) = knee(40.0, 0.0, 90.0, 40.0, 36.0, 45.0, 1.0)
+    assert std.f32.abs(std.f32.hypot(kx - 40.0, ky) - 36.0) < 0.1
+    assert std.f32.abs(std.f32.hypot(kx - 90.0, ky - 40.0) - 45.0) < 0.1
+    let (lx, ly) = knee(-40.0, 0.0, -90.0, 40.0, 36.0, 45.0, -1.0)
+    assert std.f32.abs(lx + kx) < 0.01 && std.f32.abs(ly - ky) < 0.01
+}
+
+test "an arm can be shot off: it drops an organ, its gun falls silent, and the wreck stays on the ground" {
+    let (g, art) = with_boss(WORLD_CITY)
+    run_steps(mut g, art, 0, 90)
+    assert g.rig.has(0) && g.rig.has(1)
+    let life = g.foes[0].life
+    hurt_limb(mut g, 0, 0, g.rig.whole[0] * 0.5)
+    assert g.rig.has(0) && g.foes[0].life < life
+    hurt_limb(mut g, 0, 0, g.rig.whole[0])
+    assert !g.rig.has(0) && g.rig.has(1)
+    assert g.drops.len() == 1 && g.drops[0].pair == 0
+    assert g.loose.len() == 2
+    let f = g.foes[0]
+    assert use_arm(mut g, f, 0) is .None
+    assert use_arm(mut g, f, 1) is .Some(_)
+    // The second arm holds blood instead
+    g.orbs.clear()
+    hurt_limb(mut g, 0, 1, g.rig.whole[1] * 2.0)
+    assert g.drops.len() == 1 && g.orbs.len() >= 26
+    let pieces = g.loose.len()
+    assert pieces == 4
+    g.ship.mercy = 99.0
+    run_steps(mut g, art, 0, 150)
+    assert g.loose.len() == 0
+}
+
+test "a walker never loses its last two legs" {
+    let (g, art) = with_boss(WORLD_BLEED)
+    run_steps(mut g, art, 0, 60)
+    for limb in LEG_0..BLADE_0 { hurt_limb(mut g, 0, limb, 1.0e6) }
+    assert g.rig.legs_left() == 2
+    assert g.foes[0].life > 0.0
+    g.ship.mercy = 99.0
+    run_steps(mut g, art, 0, 200)
+    assert g.rig.legs_left() == 2
+}
+
+test "a shot stops at the limb in front of the hull" {
+    let (g, art) = with_boss(WORLD_FOUNDRY)
+    g.ship.mercy = 99.0
+    run_steps(mut g, art, 0, 100)
+    let f = g.foes[0]
+    let .Some(p) = limb_points(g, f, 1) else { return }
+    assert limb_at(g, f, p.2.0, p.2.1, 3.0) is .Some(_)
+    assert limb_at(g, f, 192.0, 280.0, 3.0) is .None
+}
+
+test "every scene after Bosch has a world to happen in" {
+    let seen: [bool; 36] = [false; 36]
+    for world in 0..WORLDS {
+        for n in 0..4000u32 {
+            for roof in [false, true] {
+                let k = scene_for(world, n << 5, roof)
+                if k < SCENE_KINDS { seen[k.to_u64()] = true }
+            }
+        }
+    }
+    for s in seen { assert s }
+}
+
+test "every effect is stereo, starts and ends in silence, and no two takes are alike" {
+    for clip in 0..CLIPS {
+        let a = render_clip(clip, 0)
+        let b = render_clip(clip, 1)
+        assert a.samples != b.samples
+        for p in [a, b] {
+            let n = p.samples.len()
+            assert n % 2 == 0 && n > 2000
+            let top: i32 = 0
+            for x in p.samples { top = std.num.max(top, std.num.max(x.to_i32(), - x.to_i32())) }
+            assert top > 6000 && top < 32500
+            // No click at either end
+            for i in 0..8u64 { assert std.num.max(p.samples[i].to_i32(), - p.samples[i].to_i32()) < top / 8 + 60 }
+            for i in n - 200..n { assert std.num.max(p.samples[i].to_i32(), - p.samples[i].to_i32()) < top / 60 + 40 }
+        }
+    }
+}
+
+test "forty sounds at once stay under full scale without being cut flat" {
+    provide { std.tasks.PoolTasks } {
+        let (g, art) = playing()
+        let m = Mixer.new()
+        let flat: u32 = 0
+        for n in 0..40u32 {
+            for c in [CLIP_BOOM, CLIP_ROAR, CLIP_SPLAT, CLIP_SHOT] { g.cues.push(Cue { clip: c }) }
+            let out = m.mix(mut g, 800)
+            for x in out {
+                assert std.f32.abs(x) <= 1.0
+                if std.f32.abs(x) >= 0.949 { flat += 1 }
+            }
+        }
+        // Of 64000 samples hardly any may sit on the ceiling
+        assert flat < 40
+    }
+}
+
+test "a new explosion is always heard, and the oldest one makes way" {
+    provide { std.tasks.PoolTasks } {
+        let (g, art) = playing()
+        g.feel.mute = false
+        let m = Mixer.new()
+        for _ in 0..12u32 {
+            g.cues.push(Cue { clip: CLIP_BOOM, gain: 0.5 })
+            let _ = m.mix(mut g, 800)
+        }
+        assert m.sounding(CLIP_BOOM) >= 3 && m.sounding(CLIP_BOOM) <= 4
+    }
+}
+
+test "the settings open from the title and from pause, change with the arrows, and space leads back" {
+    let art = bake_art()
+    let g = Game.new(5)
+    g.step(art, KEY_MENU)
+    assert g.settings_open && g.mode is .Title
+    g.step(art, 0)
+    // Down once is the overall volume; left makes it one step softer
+    g.step(art, KEY_DOWN)
+    g.step(art, 0)
+    g.step(art, KEY_LEFT)
+    g.step(art, 0)
+    assert g.feel.overall == 9 && g.menu_row == 1
+    // A held arrow runs on, and stops at silence
+    run_steps(mut g, art, KEY_LEFT, 120)
+    assert g.feel.overall == 0
+    g.step(art, 0)
+    g.step(art, KEY_UP)
+    g.step(art, 0)
+    g.step(art, KEY_FIRE | KEY_START)
+    assert !g.settings_open && g.mode is .Title && g.settings_dirty
+    g.step(art, 0)
+    start_run(mut g, art, 0)
+    run_steps(mut g, art, 0, 10)
+    let t = g.stage_t
+    g.step(art, KEY_PAUSE)
+    assert g.paused
+    run_steps(mut g, art, 0, 30)
+    assert g.stage_t == t
+    g.step(art, KEY_PAUSE)
+    assert !g.paused && !g.settings_open
+}
+
+test "settings survive a restart, and nonsense in the file does no harm" {
+    provide { std.sys.MemFs } {
+        let path = settings_path("/home")
+        assert load_settings(path).overall == 10
+        let f = FeelSwitches { overall: 3, music: 0, effects: 10, gore: false, crt: false }
+        save_settings(path, f)?
+        let back = load_settings(path)
+        assert back.overall == 3 && back.music == 0 && back.effects == 10
+        assert !back.gore && !back.crt && back.shake && back.light
+        std.sys.write_text(path, "overall 99\nmusic loud\nwhat 3\n\ngore 0")?
+        let odd = load_settings(path)
+        assert odd.overall == 10 && odd.music == 8 && !odd.gore
+    }
+}
+
+test "the volumes do what they say" {
+    provide { std.tasks.PoolTasks } {
+        let (g, art) = playing()
+        let m = Mixer.new()
+        let heard: Vec<f32> = []
+        for v in [(10u32, 8u32, 8u32), (5, 8, 8), (10, 0, 8), (10, 0, 0), (0, 8, 8)] {
+            g.feel.overall = v.0
+            g.feel.music = v.1
+            g.feel.effects = v.2
+            // Let what was sounding die away first
+            for _ in 0..400u32 { let _ = m.mix(mut g, 800) }
+            g.cues.push(Cue { clip: CLIP_BOOM })
+            let sum: f32 = 0.0
+            for _ in 0..30u32 { for x in m.mix(mut g, 800) { sum += x * x } }
+            heard.push(sum)
+        }
+        assert heard[1] < heard[0] * 0.5 && heard[1] > 0.0
+        assert heard[2] < heard[0] && heard[2] > 0.0
+        assert heard[3] < heard[2] * 0.001
+        assert heard[4] == 0.0
+    }
+}
+
+test "the recordings are there, complete, and take the place of the synthetic sounds" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let m = Mixer.new()
+        assert !m.load_recordings("no/such/file")
+        assert m.load_recordings("assets/recordings.bin")
+        for clip in [CLIP_BOOM, CLIP_BLAST, CLIP_HIT, CLIP_WET_HIT, CLIP_SPLAT, CLIP_STOMP, CLIP_ROAR, CLIP_SCREAM, CLIP_CHEW] { assert m.is_recorded(clip) }
+        // The gun is the old one, on purpose
+        assert !m.is_recorded(CLIP_SHOT) && !m.is_recorded(CLIP_BLOOD_SHOT)
+    }
+}
+
+test "a damaged file of recordings is refused as a whole" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let m = Mixer.new()
+        std.sys.write_text("a", "BRR1")?
+        assert !m.load_recordings("a")
+        std.sys.write_text("b", "not a recording at all, but long enough to have a header")?
+        assert !m.load_recordings("b")
+        assert !m.is_recorded(CLIP_BOOM)
+    }
+}
+
+test "every set of sounds plays, and each world sounds different" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (g, art) = playing()
+        g.feel.music = 0
+        let m = Mixer.new()
+        assert m.load_recordings("assets/recordings.bin")
+        // Loudness of a splash of effects, for each set and then for each world
+        let heard: Vec<f32> = []
+        for n in 0..9u32 {
+            g.feel.sounds = if n < 3 { n } else { SOUNDS_GENERATED }
+            g.stage = if n < 3 { 0 } else { n - 3 }
+            for _ in 0..400u32 { let _ = m.mix(mut g, 800) }
+            for c in [CLIP_HIT, CLIP_SPLAT, CLIP_BOOM, CLIP_ROAR] { g.cues.push(Cue { clip: c, gain: 0.5 }) }
+            let sum: f32 = 0.0
+            for _ in 0..60u32 {
+                for x in m.mix(mut g, 800) {
+                    assert std.f32.abs(x) <= 1.0
+                    sum += x * x
+                }
+            }
+            heard.push(sum)
+        }
+        for n in 0..9u64 { assert heard[n] > 1.0 }
+        // No world is more than about 5 dB from the city, or your volume setting would only fit one of them
+        for n in 4..9u64 { assert heard[n] < heard[3] * 3.2 && heard[n] * 3.2 > heard[3] }
+    }
+}
+
+test "the game opens with the lo-fi worlds, and the original sounds are still the ones it was first made with" {
+    let f = FeelSwitches {}
+    assert f.sounds == SOUNDS_WORLDS && parse_settings("overall 4\nmusic 6").sounds == SOUNDS_WORLDS
+    // Whoever chose another set keeps it
+    assert parse_settings("sounds 0").sounds == SOUNDS_ORIGINAL
+    // The gun of the original set and the gun of the others are the same recipe
+    let a = render_arcade(CLIP_SHOT)
+    let b = render_clip(CLIP_SHOT, 0)
+    let far: i32 = 0
+    for i in 40..a.samples.len() - 700 {
+        let d = a.samples[i].to_i32() - b.samples[i].to_i32()
+        far = std.num.max(far, std.num.max(d, - d))
+    }
+    assert a.samples.len() == b.samples.len() && far < 40
+}
+
+test "the lo-fi worlds change what lives there, and leave your gun and the original set alone" {
+    assert theme_slot(CLIP_SHOT) is .None && theme_slot(CLIP_BLOOD_SHOT) is .None && theme_slot(CLIP_ORB) is .None && theme_slot(CLIP_WARN) is .None
+    assert theme_slot(CLIP_BLAST) == theme_slot(CLIP_BOOM)
+    for slot in 0..THEMED.len() {
+        let plain = render_arcade(THEMED[slot])
+        for world in 0..WORLDS {
+            let p = render_themed(world, slot)
+            let top: i32 = 0
+            for x in p.samples { top = std.num.max(top, std.num.max(x.to_i32(), - x.to_i32())) }
+            assert top > 3000 && top < 32500
+            // Not the original under another name
+            let far: u64 = 0
+            for i in 0..std.num.min(p.samples.len(), plain.samples.len()) {
+                let d = p.samples[i].to_i32() - plain.samples[i].to_i32()
+                if d > 900 || d < -900 { far += 1 }
+            }
+            assert far > plain.samples.len() / 10
+        }
+    }
+}

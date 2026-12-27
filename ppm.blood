@@ -1,0 +1,14 @@
+/// Saves a canvas as a PPM image, for tools that check the game without a window.
+namespace bloodrun
+
+pub fn write_ppm(c: Canvas, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(c.px.len() * 3 + 32)
+    b.push_str("P6 ${c.w} ${c.h} 255\n")
+    for p in c.px {
+        b.push_byte((p >> 16).to_u8())
+        b.push_byte((p >> 8).to_u8())
+        b.push_byte(p.to_u8())
+    }
+    std.sys.Fs.make_dir_all("out")?
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move b))?
+}

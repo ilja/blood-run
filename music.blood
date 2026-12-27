@@ -1,0 +1,636 @@
+/// The score. Every piece is in E minor, the key the pickups sound in, and grows from one theme: Saint Io's
+/// five notes, E G B C B. The city sings it, the bleed bends it, hell screams it.
+/// Songs are represented as lightweight event scores and synthesized live sample-by-sample in `instruments.blood`.
+namespace bloodrun
+
+/// A finished clip, stored small: 16-bit samples, left and right in turn (used by sound effects).
+pub struct Pressed { pub samples: Vec<i16> }
+
+pub const SONG_NOIR: u32 = WORLDS
+pub const SONG_BOSS: u32 = WORLDS + 1
+pub const SONG_VICTORY: u32 = SONG_BOSS + WORLDS
+pub const SONGS: u32 = SONG_VICTORY + 1
+
+pub fn compose(song: u32) -> Score {
+    if song == SONG_VICTORY { return compose_victory() }
+    if song >= SONG_BOSS { return compose_boss(song - SONG_BOSS) }
+    match song {
+        0 => compose_city()
+        1 => compose_bleed()
+        2 => compose_swamp()
+        3 => compose_foundry()
+        4 => compose_winter()
+        5 => compose_hell()
+        _ => compose_noir()
+    }
+}
+
+/// Builder for a looping event `Score`.
+priv struct Sheet { bpm: f32, bars: u32, tones: Vec<Tone>, events: Vec<NoteEvent> }
+
+priv fn Sheet.new(bpm: f32, bars: u32) -> Sheet {
+    Sheet { bpm, bars, tones: Vec.with_capacity(64), events: Vec.with_capacity(1024) }
+}
+
+priv fn Sheet.add_tone(mut s: Sheet, p: Tone) -> u32 {
+    let idx = s.tones.len().to_u32()
+    s.tones.push(p)
+    idx
+}
+
+priv fn Sheet.push(mut s: Sheet, ev: NoteEvent) {
+    let total = (s.bars * 4).to_f32()
+    let b = ev.beat
+    while b >= total { b -= total }
+    if b < 0.0 { b = 0.0 }
+    let e = ev
+    e.beat = b
+    s.events.push(e)
+}
+
+priv fn Sheet.play(mut s: Sheet, bus: u8, fury: bool, beat: f32, hold: f32, midi: f32, p: Tone, gain: f32, pan: f32) {
+    let tone_idx = s.add_tone(p)
+    s.push(NoteEvent { beat, bus, fury, kind: EV_TONE, hold, midi, gain, pan, tone_idx })
+}
+
+priv fn Sheet.guitar(mut s: Sheet, bus: u8, fury: bool, beat: f32, hold: f32, midi: f32, open: bool, gain: f32) {
+    s.push(NoteEvent { beat, bus, fury, kind: EV_GUITAR, hold, midi, gain, aux: if open { 1.0 } else { 0.0 } })
+}
+
+priv fn Sheet.bell(mut s: Sheet, bus: u8, fury: bool, beat: f32, midi: f32, seconds: f32, ratio: f32, gain: f32, pan: f32) {
+    s.push(NoteEvent { beat, bus, fury, kind: EV_BELL, hold: seconds, midi, gain, pan, aux: ratio })
+}
+
+priv fn Sheet.kick(mut s: Sheet, fury: bool, beat: f32, gain: f32) {
+    s.push(NoteEvent { beat, bus: BUS_DRUMS, fury, kind: EV_KICK, hold: 0.26, gain })
+}
+
+priv fn Sheet.snare(mut s: Sheet, fury: bool, beat: f32, room: f32, gain: f32) {
+    s.push(NoteEvent { beat, bus: BUS_DRUMS, fury, kind: EV_SNARE, hold: room, gain })
+}
+
+priv fn Sheet.metal(mut s: Sheet, fury: bool, beat: f32, seconds: f32, gain: f32, pan: f32) {
+    s.push(NoteEvent { beat, bus: BUS_DRUMS, fury, kind: EV_METAL, hold: seconds, gain, pan })
+}
+
+priv fn Sheet.tom(mut s: Sheet, fury: bool, beat: f32, hz: f32, gain: f32, pan: f32) {
+    s.push(NoteEvent { beat, bus: BUS_DRUMS, fury, kind: EV_TOM, hold: hz, gain, pan })
+}
+
+priv fn Sheet.heartbeat(mut s: Sheet, fury: bool, beat: f32, gain: f32) {
+    s.push(NoteEvent { beat, bus: BUS_DRUMS, fury, kind: EV_HEARTBEAT, hold: 0.3, gain })
+}
+
+priv fn Sheet.anvil(mut s: Sheet, fury: bool, beat: f32, gain: f32, pan: f32) {
+    s.push(NoteEvent { beat, bus: BUS_DRUMS, fury, kind: EV_ANVIL, hold: 0.5, gain, pan })
+}
+
+/// How hard a drum pattern hits on a sixteenth: `X` accent, `x` normal, `g` ghost, anything else silent.
+priv fn hit(pattern: str, step: u64) -> f32 {
+    match pattern.byte(step % pattern.len()) { 'X' => 1.0, 'x' => 0.72, 'g' => 0.38, _ => 0.0 }
+}
+
+/// A line of melody: start, length and pitch, in beats and MIDI numbers.
+priv fn sing(mut s: Sheet, bus: u8, fury: bool, from: f32, line: [(f32, f32, f32)], lift: f32, p: Tone, gain: f32, pan: f32) {
+    let tone_idx = s.add_tone(p)
+    for n in line {
+        s.push(NoteEvent { beat: from + n.0, bus, fury, kind: EV_TONE, hold: n.1 * 0.94, midi: n.2 + lift, gain, pan, tone_idx })
+    }
+}
+
+priv fn chord(mut s: Sheet, bus: u8, fury: bool, beat: f32, beats: f32, notes: [f32; 4], p: Tone, gain: f32) {
+    let tone_idx = s.add_tone(p)
+    for v in 0..4u64 {
+        s.push(NoteEvent { beat, bus, fury, kind: EV_TONE, hold: beats, midi: notes[v], gain, pan: (v.to_f32() - 1.5) * 0.35, tone_idx })
+    }
+}
+
+priv fn finish_score(move s: Sheet, hall: f32, has_fury: bool, rain: bool, calm_gain: f32, fury_gain: f32) -> Score {
+    s.events.sort_by { a, b =>
+        if a.beat < b.beat { .Less } else if a.beat > b.beat { .Greater } else { .Equal }
+    }
+    Score { bpm: s.bpm, bars: s.bars, hall, rain, has_fury, calm_gain, fury_gain, tones: move s.tones, events: move s.events }
+}
+
+// Patches
+
+priv const PULSE_BASS: Tone = Tone { saws: 2, cents: 5.0, sub: 0.7, cut: 260.0, sweep: 2.6, sweep_s: 0.09, q: 1.3, decay: 0.16, sustain: 0.5, release: 0.03, drive: 2.0 }
+priv const GROWL: Tone = Tone { saws: 2, cents: 14.0, pulse: 0.6, sub: 0.8, cut: 190.0, sweep: 3.4, sweep_s: 0.12, q: 3.2, decay: 0.3, sustain: 0.6, release: 0.03, drive: 4.0 }
+priv const WARM_PAD: Tone = Tone { saws: 3, cents: 13.0, width: 0.8, cut: 850.0, sweep: 0.9, sweep_s: 1.6, attack: 0.5, decay: 1.5, sustain: 0.8, release: 0.5 }
+priv const DARK_CHOIR: Tone = Tone { saws: 3, cents: 24.0, width: 0.9, pulse: 0.5, cut: 620.0, sweep: 0.5, sweep_s: 2.0, q: 2.2, attack: 0.7, decay: 2.0, sustain: 0.85, release: 0.6, vibrato: 22.0 }
+priv const PLUCK: Tone = Tone { saws: 2, cents: 7.0, width: 0.5, cut: 800.0, sweep: 2.4, sweep_s: 0.08, q: 1.4, decay: 0.14, sustain: 0.0, release: 0.05 }
+priv const LEAD: Tone = Tone { saws: 3, cents: 9.0, width: 0.35, cut: 2600.0, sweep: 0.9, sweep_s: 0.2, attack: 0.012, decay: 0.3, sustain: 0.75, release: 0.11, vibrato: 16.0, scoop: 1.0 }
+priv const BRASS: Tone = Tone { saws: 3, cents: 11.0, width: 0.7, cut: 480.0, sweep: 2.0, sweep_s: 0.9, attack: 0.13, decay: 0.9, sustain: 0.7, release: 0.3, vibrato: 12.0 }
+priv const STAB: Tone = Tone { saws: 3, cents: 12.0, width: 0.8, cut: 1000.0, sweep: 1.8, sweep_s: 0.12, attack: 0.006, decay: 0.2, sustain: 0.3, release: 0.08, drive: 1.6 }
+priv const SCREAM: Tone = Tone { saws: 3, cents: 10.0, width: 0.4, cut: 2400.0, sweep: 1.0, sweep_s: 0.3, q: 1.6, attack: 0.01, decay: 0.4, sustain: 0.85, release: 0.09, drive: 3.4, vibrato: 34.0, scoop: 2.0 }
+
+// The theme
+
+/// Four bars over Em, C, G, D: the question.
+priv const HOOK_ASK: [(f32, f32, f32); 13] = [
+    (0.5, 0.5, 76.0), (1.5, 0.5, 79.0), (2.0, 1.8, 83.0), (4.0, 1.5, 84.0), (5.5, 0.5, 83.0), (6.0, 1.5, 79.0)
+    (8.5, 0.5, 74.0), (9.5, 0.5, 79.0), (10.0, 1.8, 83.0), (12.0, 1.0, 81.0), (13.0, 0.5, 79.0), (13.5, 0.5, 78.0), (14.0, 1.6, 74.0)
+]
+/// Four bars over Em, C, Am, B: the answer, which climbs and does not quite resolve.
+priv const HOOK_ANSWER: [(f32, f32, f32); 13] = [
+    (0.5, 0.5, 76.0), (1.5, 0.5, 79.0), (2.0, 1.8, 83.0), (4.0, 1.0, 84.0), (5.0, 1.0, 86.0), (6.0, 1.8, 88.0)
+    (8.0, 1.5, 84.0), (9.5, 0.5, 83.0), (10.0, 1.5, 81.0), (12.0, 1.0, 83.0), (13.0, 1.0, 81.0), (14.0, 1.0, 78.0), (15.0, 0.9, 75.0)
+]
+/// The bare theme, slow: E G B, C B.
+priv const THEME: [(f32, f32, f32); 5] = [(0.0, 1.0, 64.0), (1.0, 1.0, 67.0), (2.0, 4.0, 71.0), (6.0, 1.5, 72.0), (7.5, 4.5, 71.0)]
+
+/// Bass root and pad voicing for each chord.
+priv fn harmony(name: u8) -> (f32, [f32; 4]) {
+    match name {
+        'E' => (28.0, [55.0, 59.0, 64.0, 66.0])
+        'C' => (36.0, [55.0, 59.0, 60.0, 64.0])
+        'G' => (31.0, [55.0, 59.0, 62.0, 66.0])
+        'D' => (38.0, [54.0, 57.0, 62.0, 64.0])
+        'A' => (33.0, [55.0, 57.0, 60.0, 64.0])
+        // B major: the D sharp that wants to go home
+        'B' => (35.0, [54.0, 57.0, 63.0, 66.0])
+        // F over E: the step that hell stands on
+        _ => (29.0, [53.0, 57.0, 60.0, 64.0])
+    }
+}
+
+/// Acheron City. 108 beats a minute, 24 bars: headlights, the hook, a breath, the hook higher.
+priv fn compose_city() -> Score {
+    let s = Sheet.new(108.0, 24)
+    let road = "EEEEECGDECABEECAECGDECAB"
+    for bar in 0..24u64 {
+        let b = bar.to_f32() * 4.0
+        let (root, notes) = harmony(road.byte(bar))
+        let hush = bar >= 12 && bar < 16
+        let full = (bar >= 4 && bar < 12) || bar >= 16
+        chord(mut s, BUS_SYNTHS, false, b, 4.0, notes, WARM_PAD, if hush { 0.16 } else { 0.11 })
+        for step in 0..16u64 {
+            let at = b + step.to_f32() * 0.25
+            let octave: f32 = if step % 4 == 2 { 12.0 } else { 0.0 }
+            if !hush && (full || step % 2 == 0) {
+                s.play(BUS_BASS, false, at, 0.16, root + octave, PULSE_BASS, if step % 4 == 0 { 0.5 } else { 0.38 }, 0.0)
+            } else if hush && step == 0 {
+                s.play(BUS_BASS, false, at, 3.6, root, WARM_PAD, 0.3, 0.0)
+            }
+            let order: [u64; 4] = [0, 2, 1, 3]
+            let open = PLUCK
+            open.cut = if bar < 4 { 420.0 + bar.to_f32() * 140.0 + step.to_f32() * 8.0 } else { 950.0 }
+            if step % 2 == 0 || bar >= 16 { s.play(BUS_SYNTHS, false, at, 0.2, notes[order[step % 4]] + 12.0, open, 0.13, if step % 4 < 2 { -0.5 } else { 0.5 }) }
+            if hit(if full { "X...X...X...X..." } else if hush { "................" } else { "X.......X......." }, step) > 0.0 { s.kick(false, at, 0.85) }
+            if full && hit("....X.......X...", step) > 0.0 { s.snare(false, at, 0.2, 0.52) }
+            let hat = if hush { 0.0 } else { hit(if full { "X.xgX.xgX.xgX.xg" } else { "..x...x...x...x." }, step) }
+            if hat > 0.0 { s.metal(false, at, 0.05, hat * 0.2, 0.25) }
+            // Fury
+            let mid = GROWL
+            mid.sub = 0.0
+            mid.cut = 500.0
+            if hit("X.xX.xX.X.xX.xXx", step) > 0.0 { s.play(BUS_BASS, true, at, 0.14, root + 12.0 + (if step == 14 { 3.0 } else { 0.0 }), mid, 0.3, 0.0) }
+            s.metal(true, at, 0.035, 0.1 + 0.05 * (step % 2).to_f32(), -0.35)
+            if step % 4 == 2 { s.metal(true, at, 0.2, 0.18, 0.1) }
+            if hit("..........x....x", step) > 0.0 { s.kick(true, at, 0.7) }
+        }
+        if hush || bar % 4 == 0 { s.heartbeat(false, b, 0.6) }
+        if bar % 2 == 1 {
+            chord(mut s, BUS_SYNTHS, true, b + 1.5, 0.4, notes, STAB, 0.17)
+            chord(mut s, BUS_SYNTHS, true, b + 3.5, 0.4, notes, STAB, 0.17)
+        }
+        if bar == 3 || bar == 11 || bar == 15 || bar == 23 {
+            for t in 0..4u64 { s.tom(false, b + 3.0 + t.to_f32() * 0.25, 190.0 - t.to_f32() * 30.0, 0.5, t.to_f32() * 0.4 - 0.6) }
+        }
+        if bar == 4 || bar == 16 { s.metal(false, b, 1.8, 0.3, 0.0) }
+    }
+    sing(mut s, BUS_LEAD, false, 16.0, HOOK_ASK, 0.0, LEAD, 0.3, 0.0)
+    sing(mut s, BUS_LEAD, false, 32.0, HOOK_ANSWER, 0.0, LEAD, 0.3, 0.0)
+    for n in THEME { s.bell(BUS_LEAD, false, 48.0 + n.0, n.2 + 12.0, 2.4, 3.0, 0.3, 0.2) }
+    sing(mut s, BUS_LEAD, false, 64.0, HOOK_ASK, 0.0, LEAD, 0.3, -0.15)
+    sing(mut s, BUS_LEAD, false, 80.0, HOOK_ANSWER, 0.0, LEAD, 0.3, -0.15)
+    sing(mut s, BUS_LEAD, false, 64.0, HOOK_ASK, -12.0, BRASS, 0.2, 0.3)
+    sing(mut s, BUS_LEAD, false, 80.0, HOOK_ANSWER, -12.0, BRASS, 0.2, 0.3)
+    for from in [16.0f32, 64.0] {
+        sing(mut s, BUS_LEAD, true, from, HOOK_ASK, 12.0, PLUCK, 0.3, 0.5)
+        sing(mut s, BUS_LEAD, true, from + 16.0, HOOK_ANSWER, 12.0, PLUCK, 0.3, 0.5)
+    }
+    finish_score(move s, 0.3, true, false, 0.56, 0.52)
+}
+
+/// The Bleed. 96 beats a minute, 20 bars, half-time.
+priv fn compose_bleed() -> Score {
+    let s = Sheet.new(96.0, 20)
+    let gut: [i8; 32] = [0, -1, 0, 1, -1, 0, -1, -1, 0, -1, 6, -1, 5, -1, 1, -1, 0, -1, 0, 1, -1, 0, -1, 0, 8, -1, 7, -1, 6, 5, 1, -1]
+    let sick: [(f32, f32, f32); 8] = [(0.0, 1.0, 76.0), (1.0, 1.0, 79.0), (2.0, 2.8, 82.0), (5.0, 0.5, 81.0), (5.5, 2.3, 77.0), (8.0, 1.5, 76.0), (9.5, 0.5, 77.0), (10.0, 4.5, 76.0)]
+    for bar in 0..20u64 {
+        let b = bar.to_f32() * 4.0
+        let hush = bar >= 12 && bar < 16
+        let full = (bar >= 4 && bar < 12) || bar >= 16
+        let low = (bar / 2) % 2 == 1
+        let (_, notes) = harmony(if low { 'F' } else { 'E' })
+        if bar % 2 == 0 { chord(mut s, BUS_SYNTHS, false, b, 8.0, notes, DARK_CHOIR, if hush { 0.17 } else { 0.1 }) }
+        for step in 0..16u64 {
+            let at = b + step.to_f32() * 0.25
+            let note = gut[(bar % 2) * 16 + step]
+            if full && note >= 0 {
+                let p = GROWL
+                p.cut = 150.0 + 150.0 * hash_unit(step.to_i32(), (bar % 4).to_i32(), 61)
+                s.play(BUS_BASS, false, at, 0.2, 28.0 + note.to_f32(), p, 0.42, 0.0)
+            }
+            if full && hit("X..x......x.....", step) > 0.0 { s.kick(false, at, 0.9) }
+            if full && step == 8 { s.snare(false, at, 0.3, 0.62) }
+            let tick = if full { hit("x.g.x.gxx.g.x.gg", step) } else { hit("....g.......g...", step) }
+            if tick > 0.0 { s.metal(false, at, 0.04, tick * 0.15, 0.4) }
+            if hit("X.x.X.x.X.x.X.xx", step) > 0.0 {
+                let p = GROWL
+                p.sub = 0.0
+                p.cut = 700.0
+                s.play(BUS_BASS, true, at, 0.13, 40.0 + (if note >= 0 { note.to_f32() } else { 0.0 }), p, 0.28, 0.0)
+            }
+            if hit("..x..xx...x..x.x", step) > 0.0 { s.kick(true, at, 0.62) }
+            if hit("....x.......x..g", step) > 0.0 { s.snare(true, at, 0.12, 0.36) }
+            s.metal(true, at, 0.03, 0.12, -0.4)
+        }
+        if !full { s.play(BUS_BASS, false, b, 3.8, if low { 29.0 } else { 28.0 }, DARK_CHOIR, 0.4, 0.0) }
+        for q in 0..(if full { 1u64 } else { 2u64 }) { s.heartbeat(false, b + q.to_f32() * 2.0, if full { 0.35 } else { 0.8 }) }
+        if bar % 4 == 3 {
+            for t in 0..3u64 { s.tom(false, b + 3.0 + t.to_f32() * 0.33, 120.0 - t.to_f32() * 22.0, 0.55, 0.5 - t.to_f32() * 0.5) }
+        }
+        if bar % 2 == 1 { chord(mut s, BUS_SYNTHS, true, b + 2.5, 0.8, notes, STAB, 0.2) }
+    }
+    for n in sick { s.bell(BUS_LEAD, false, n.0, n.2, 2.6, 2.76, 0.26, -0.3) }
+    let wet = LEAD
+    wet.cut = 1500.0
+    wet.vibrato = 38.0
+    wet.scoop = 3.0
+    sing(mut s, BUS_LEAD, false, 32.0, sick, 0.0, wet, 0.28, 0.1)
+    for n in sick { s.bell(BUS_LEAD, false, 48.0 + n.0, n.2 + 12.0, 2.6, 2.76, 0.2, 0.4) }
+    sing(mut s, BUS_LEAD, false, 64.0, sick, 0.0, wet, 0.3, 0.1)
+    sing(mut s, BUS_LEAD, true, 32.0, sick, -12.0, SCREAM, 0.18, -0.2)
+    sing(mut s, BUS_LEAD, true, 64.0, sick, -12.0, SCREAM, 0.18, -0.2)
+    finish_score(move s, 0.45, true, false, 0.58, 0.52)
+}
+
+/// The Drowned Mile. 88 beats a minute, 20 bars in a swung, dragging blues.
+priv fn compose_swamp() -> Score {
+    let s = Sheet.new(88.0, 20)
+    let line = "EEAEEEAEBAEEEEAEEEBB"
+    let slide = GROWL
+    slide.scoop = 3.0
+    slide.cut = 170.0
+    for bar in 0..20u64 {
+        let b = bar.to_f32() * 4.0
+        let (root, notes) = harmony(line.byte(bar))
+        let deep: f32 = if root > 34.0 { root - 12.0 } else { root }
+        let full = bar >= 2 && !(bar >= 12 && bar < 14)
+        chord(mut s, BUS_SYNTHS, false, b, 4.0, notes, DARK_CHOIR, if full { 0.1 } else { 0.18 })
+        for beat in 0..4u64 {
+            let at = b + beat.to_f32()
+            let up: f32 = match beat { 1 => 7.0, 2 => 10.0, 3 => 6.0, _ => 0.0 }
+            if full {
+                s.play(BUS_BASS, false, at, 0.55, deep + up, slide, 0.44, 0.0)
+                if beat % 2 == 1 { s.play(BUS_BASS, false, at + 0.667, 0.25, deep + 12.0, slide, 0.32, 0.0) }
+                s.metal(false, at + 0.667, 0.05, 0.13, 0.35)
+                s.metal(false, at, 0.04, 0.08, 0.35)
+                if beat % 2 == 0 { s.kick(false, at, 0.88) } else { s.snare(false, at, 0.24, 0.44) }
+                if beat == 2 { s.kick(false, at + 0.667, 0.6) }
+            }
+            if (bar * 4 + beat) % 5 == 3 { s.tom(false, at + 0.333, 310.0, 0.3, -0.7) }
+            if (bar * 4 + beat) % 7 == 2 { s.tom(false, at + 0.667, 250.0, 0.3, 0.7) }
+            let mid = GROWL
+            mid.sub = 0.0
+            mid.cut = 620.0
+            for q in 0..3u32 {
+                s.play(BUS_BASS, true, at + q.to_f32() * 0.3333, 0.2, deep + 24.0 + (if q == 2 { 1.0 } else { 0.0 }), mid, 0.25, 0.0)
+                s.metal(true, at + q.to_f32() * 0.3333, 0.03, 0.12, -0.35)
+            }
+            s.kick(true, at + 0.667, 0.55)
+        }
+        if !full || bar % 4 == 0 { s.heartbeat(false, b, 0.7) }
+        if bar % 4 == 3 { for t in 0..3u64 { s.tom(false, b + 3.0 + t.to_f32() * 0.333, 130.0 - t.to_f32() * 24.0, 0.55, t.to_f32() * 0.5 - 0.5) } }
+        if bar % 2 == 1 { chord(mut s, BUS_SYNTHS, true, b + 2.667, 0.5, notes, STAB, 0.2) }
+    }
+    let dirge: [(f32, f32, f32); 12] = [
+        (0.0, 1.6, 64.0), (1.667, 1.0, 67.0), (2.667, 3.0, 70.0), (6.0, 0.6, 69.0), (6.667, 1.2, 67.0), (8.0, 1.6, 69.0)
+        (9.667, 1.0, 72.0), (10.667, 2.6, 71.0), (14.0, 0.6, 70.0), (14.667, 1.2, 67.0), (16.0, 6.0, 64.0), (22.667, 1.2, 62.0),
+    ]
+    let wail = LEAD
+    wail.cut = 1300.0
+    wail.scoop = 3.0
+    wail.vibrato = 34.0
+    for from in [8.0f32, 56.0] {
+        sing(mut s, BUS_LEAD, false, from, dirge, 0.0, wail, 0.36, 0.1)
+        sing(mut s, BUS_LEAD, false, from, dirge, -12.0, DARK_CHOIR, 0.28, -0.3)
+        sing(mut s, BUS_LEAD, true, from, dirge, 12.0, SCREAM, 0.12, 0.3)
+    }
+    for n in THEME { s.bell(BUS_LEAD, false, 34.0 + n.0, n.2 + 12.0, 2.6, 2.4, 0.22, 0.4) }
+    finish_score(move s, 0.55, true, false, 0.56, 0.5)
+}
+
+/// Nuclear Winter. 104 beats a minute, 20 bars, half-time.
+priv fn compose_winter() -> Score {
+    let s = Sheet.new(104.0, 20)
+    let line = "EEEECCGDEECCABEECCGD"
+    let rng = Rng { state: 91 }
+    for bar in 0..20u64 {
+        let b = bar.to_f32() * 4.0
+        let (root, notes) = harmony(line.byte(bar))
+        let hush = bar < 2 || (bar >= 12 && bar < 14)
+        chord(mut s, BUS_SYNTHS, false, b, 4.0, notes, WARM_PAD, 0.13)
+        s.play(BUS_BASS, false, b, 3.7, root, PULSE_BASS, 0.34, 0.0)
+        for step in 0..16u64 {
+            let at = b + step.to_f32() * 0.25
+            let order: [u64; 8] = [3, 2, 1, 0, 2, 3, 0, 1]
+            if step % 2 == 0 || (!hush && step % 8 == 3) { s.bell(BUS_LEAD, false, at, notes[order[(step / 2) % 8]] + 24.0, 1.1, 3.0, 0.075, if step % 4 == 0 { -0.7 } else { 0.7 }) }
+            if !hush {
+                if hit("X..x......X.....", step) > 0.0 { s.kick(false, at, 0.9) }
+                if step == 8 { s.snare(false, at, 0.42, 0.62) }
+                if hit("x.gx.gx.x.gx.gxg", step) > 0.0 { s.metal(false, at, 0.04, 0.11, 0.3) }
+                if step % 4 != 0 { s.play(BUS_BASS, false, at, 0.14, root + 12.0, PULSE_BASS, 0.22, 0.0) }
+            }
+            for q in 0..2u32 { if rng.unit() < (if hush { 0.5 } else { 0.22 }) { s.metal(false, at + q.to_f32() * 0.11, 0.008, 0.3, -0.6) } }
+            let mid = GROWL
+            mid.sub = 0.0
+            mid.cut = 800.0
+            if hit("X.xxX.xxX.xxX.xx", step) > 0.0 { s.play(BUS_BASS, true, at, 0.13, root + 12.0 + (if step == 15 { 1.0 } else { 0.0 }), mid, 0.27, 0.0) }
+            if step % 4 == 0 { s.kick(true, at, 0.6) }
+            if hit("....X..g....X.gg", step) > 0.0 { s.snare(true, at, 0.1, 0.34) }
+            s.metal(true, at, 0.03, 0.1, -0.4)
+        }
+        if bar % 4 == 2 {
+            let siren = LEAD
+            siren.cut = 900.0
+            siren.scoop = 12.0
+            siren.attack = 0.8
+            siren.release = 0.9
+            s.play(BUS_SYNTHS, true, b, 6.0, 64.0, siren, 0.22, 0.5)
+            s.play(BUS_SYNTHS, true, b, 6.0, 71.0, siren, 0.14, -0.5)
+        }
+        if bar % 4 == 3 && !hush { for t in 0..4u64 { s.tom(false, b + 3.0 + t.to_f32() * 0.25, 110.0 - t.to_f32() * 14.0, 0.5, 0.6 - t.to_f32() * 0.4) } }
+        if bar == 2 || bar == 14 { s.metal(false, b, 2.0, 0.26, 0.0) }
+    }
+    let far = LEAD
+    far.cut = 2000.0
+    far.attack = 0.05
+    sing(mut s, BUS_LEAD, false, 16.0, HOOK_ASK, 0.0, far, 0.3, 0.1)
+    sing(mut s, BUS_LEAD, false, 32.0, HOOK_ANSWER, 0.0, far, 0.3, 0.1)
+    sing(mut s, BUS_LEAD, false, 56.0, HOOK_ASK, 0.0, far, 0.3, -0.1)
+    sing(mut s, BUS_LEAD, false, 56.0, HOOK_ASK, -12.0, BRASS, 0.22, 0.3)
+    sing(mut s, BUS_LEAD, true, 56.0, HOOK_ASK, 12.0, PLUCK, 0.3, 0.4)
+    finish_score(move s, 0.6, true, false, 0.54, 0.5)
+}
+
+/// Victory. 126 beats a minute, 16 bars, in E major.
+priv fn compose_victory() -> Score {
+    let s = Sheet.new(126.0, 16)
+    let line: [(f32, [f32; 4]); 16] = [
+        (28.0, [56.0, 59.0, 64.0, 68.0]), (37.0, [56.0, 61.0, 64.0, 68.0]), (32.0, [56.0, 59.0, 63.0, 68.0]), (35.0, [54.0, 59.0, 63.0, 66.0])
+        (28.0, [56.0, 59.0, 64.0, 68.0]), (33.0, [57.0, 61.0, 64.0, 69.0]), (30.0, [57.0, 61.0, 66.0, 69.0]), (35.0, [57.0, 59.0, 63.0, 66.0])
+        (28.0, [56.0, 59.0, 64.0, 68.0]), (37.0, [56.0, 61.0, 64.0, 68.0]), (32.0, [56.0, 59.0, 63.0, 68.0]), (35.0, [54.0, 59.0, 63.0, 66.0])
+        (33.0, [57.0, 61.0, 64.0, 69.0]), (35.0, [59.0, 63.0, 66.0, 71.0]), (28.0, [56.0, 59.0, 64.0, 68.0]), (28.0, [59.0, 64.0, 68.0, 71.0])
+    ]
+    for bar in 0..16u64 {
+        let b = bar.to_f32() * 4.0
+        let (root, notes) = line[bar]
+        chord(mut s, BUS_SYNTHS, false, b, 4.0, notes, WARM_PAD, 0.14)
+        chord(mut s, BUS_SYNTHS, false, b, 1.4, notes, BRASS, 0.17)
+        chord(mut s, BUS_SYNTHS, false, b + 1.5, 0.45, notes, STAB, 0.17)
+        chord(mut s, BUS_SYNTHS, false, b + 2.5, 1.4, notes, BRASS, 0.17)
+        for step in 0..16u64 {
+            let at = b + step.to_f32() * 0.25
+            s.play(BUS_BASS, false, at, 0.17, root + (if step % 4 == 2 { 12.0 } else { 0.0 }), PULSE_BASS, if step % 4 == 0 { 0.48 } else { 0.34 }, 0.0)
+            s.play(BUS_SYNTHS, false, at, 0.2, notes[[0u64, 1, 2, 3, 2, 1, 3, 2][step % 8]] + 12.0, PLUCK, 0.13, if step % 2 == 0 { -0.6 } else { 0.6 })
+            if step % 4 == 0 { s.kick(false, at, 0.9) }
+            if step % 8 == 4 { s.snare(false, at, 0.3, 0.62) }
+            if step % 4 == 2 { s.metal(false, at, 0.2, 0.2, 0.2) } else { s.metal(false, at, 0.04, 0.1, 0.3) }
+        }
+        if bar % 4 == 0 { s.metal(false, b, 2.2, 0.36, 0.0) }
+        if bar % 4 == 3 { for t in 0..8u64 { s.tom(false, b + 2.0 + t.to_f32() * 0.25, 220.0 - t.to_f32() * 17.0, 0.55, t.to_f32() * 0.24 - 0.84) } }
+        s.bell(BUS_LEAD, false, b, notes[3] + 24.0, 2.6, 3.0, 0.16, -0.5)
+        s.bell(BUS_LEAD, false, b + 2.0, notes[2] + 24.0, 2.6, 3.0, 0.14, 0.5)
+    }
+    let ask: [(f32, f32, f32); 13] = [
+        (0.0, 1.0, 76.0), (1.0, 1.0, 80.0), (2.0, 1.9, 83.0), (4.0, 1.5, 85.0), (5.5, 0.5, 83.0), (6.0, 1.9, 80.0)
+        (8.0, 1.0, 75.0), (9.0, 1.0, 80.0), (10.0, 1.9, 83.0), (12.0, 1.0, 81.0), (13.0, 0.5, 80.0), (13.5, 0.5, 78.0), (14.0, 1.9, 75.0)
+    ]
+    let climb: [(f32, f32, f32); 11] = [
+        (0.0, 1.0, 76.0), (1.0, 1.0, 80.0), (2.0, 1.9, 83.0), (4.0, 1.0, 85.0), (5.0, 1.0, 87.0), (6.0, 1.9, 88.0)
+        (8.0, 1.5, 85.0), (9.5, 0.5, 83.0), (10.0, 1.9, 81.0), (12.0, 1.9, 83.0), (14.0, 1.9, 87.0)
+    ]
+    let home: [(f32, f32, f32); 7] = [(0.0, 1.5, 85.0), (1.5, 0.5, 83.0), (2.0, 1.9, 81.0), (4.0, 1.5, 83.0), (5.5, 0.5, 85.0), (6.0, 1.9, 87.0), (8.0, 7.6, 88.0)]
+    for part in 0..3u32 {
+        let (lift, p, gain, pan): (f32, Tone, f32, f32) = match part { 0 => (0.0, LEAD, 0.32, 0.0), 1 => (-12.0, BRASS, 0.34, -0.35), _ => (-24.0, BRASS, 0.24, 0.35) }
+        sing(mut s, BUS_LEAD, false, 0.0, ask, lift, p, gain, pan)
+        sing(mut s, BUS_LEAD, false, 16.0, climb, lift, p, gain, pan)
+        sing(mut s, BUS_LEAD, false, 32.0, ask, lift, p, gain, pan)
+        sing(mut s, BUS_LEAD, false, 48.0, home, lift, p, gain, pan)
+    }
+    finish_score(move s, 0.5, false, false, 0.45, 0.0)
+}
+
+/// The Black Foundry. 116 beats a minute, 24 bars: a march.
+priv fn compose_foundry() -> Score {
+    let s = Sheet.new(116.0, 24)
+    let line = "EEFEEEFBEEFEECDBEEFEEEFB"
+    let tread: [i8; 16] = [0, -1, 0, 0, -1, -1, 0, -1, 1, -1, 0, -1, -1, 0, 0, -1]
+    for bar in 0..24u64 {
+        let b = bar.to_f32() * 4.0
+        let (root, notes) = harmony(line.byte(bar))
+        let hush = bar >= 12 && bar < 16
+        let full = (bar >= 4 && bar < 12) || bar >= 16
+        chord(mut s, BUS_SYNTHS, false, b, 4.0, notes, DARK_CHOIR, if hush { 0.2 } else { 0.12 })
+        for step in 0..16u64 {
+            let at = b + step.to_f32() * 0.25
+            let note = tread[step]
+            if !hush && note >= 0 { s.play(BUS_BASS, false, at, 0.2, root + note.to_f32(), GROWL, 0.42, 0.0) }
+            if !hush && step % 4 == 0 { s.kick(false, at, 0.9) }
+            if !hush && step % 8 == 4 { s.snare(false, at, 0.26, 0.5) }
+            if full && hit("....g.x.....g.xx", step) > 0.0 { s.snare(false, at, 0.06, 0.24) }
+            if hit("x.....x...x.....", step) > 0.0 { s.anvil(false, at, if step == 0 { 0.2 } else { 0.12 }, if step == 6 { 0.7 } else { -0.5 }) }
+            if step % 2 == 0 && !hush { s.metal(false, at, 0.04, 0.12, 0.3) }
+            let order: [u64; 8] = [0, 3, 1, 3, 2, 3, 1, 2]
+            if full { s.play(BUS_SYNTHS, false, at, 0.12, notes[order[step % 8]] + 12.0, PLUCK, 0.12, if step % 2 == 0 { -0.6 } else { 0.6 }) }
+            let mid = GROWL
+            mid.sub = 0.0
+            mid.cut = 750.0
+            if note >= 0 || step % 4 == 2 { s.play(BUS_BASS, true, at, 0.13, root + 12.0 + (if note > 0 { 1.0 } else { 0.0 }), mid, 0.28, 0.0) }
+            if hit("..x...x...x..xxx", step) > 0.0 { s.kick(true, at, 0.6) }
+            s.metal(true, at, if step % 4 == 2 { 0.18 } else { 0.03 }, 0.13, -0.3)
+        }
+        for t in 0..2u64 { if full { s.tom(false, b + 2.5 + t.to_f32() * 0.75, 82.0 - t.to_f32() * 14.0, 0.5, t.to_f32() - 0.5) } }
+        if hush { s.heartbeat(false, b, 0.8) }
+        if bar % 8 == 4 { s.metal(false, b, 1.8, 0.28, 0.0) }
+        if bar % 4 == 3 {
+            for t in 0..6u64 { s.tom(false, b + 2.5 + t.to_f32() * 0.25, 150.0 - t.to_f32() * 14.0, 0.48, t.to_f32() * 0.3 - 0.75) }
+        }
+        chord(mut s, BUS_SYNTHS, true, b, 0.5, notes, STAB, 0.2)
+        if bar % 2 == 1 { chord(mut s, BUS_SYNTHS, true, b + 2.75, 0.4, notes, STAB, 0.18) }
+    }
+    let song: [(f32, f32, f32); 11] = [
+        (0.0, 1.5, 52.0), (1.5, 0.5, 52.0), (2.0, 2.0, 55.0), (4.0, 4.0, 59.0), (8.0, 1.5, 60.0), (9.5, 0.5, 60.0), (10.0, 1.8, 59.0)
+        (12.0, 1.0, 57.0), (13.0, 1.0, 55.0), (14.0, 1.0, 53.0), (15.0, 0.9, 52.0)
+    ]
+    let horn = BRASS
+    horn.cut = 620.0
+    horn.drive = 1.8
+    for from in [16.0f32, 32.0, 64.0, 80.0] {
+        sing(mut s, BUS_LEAD, false, from, song, 0.0, horn, 0.4, -0.25)
+        sing(mut s, BUS_LEAD, false, from, song, 7.0, horn, 0.16, 0.35)
+        sing(mut s, BUS_LEAD, true, from, song, 24.0, LEAD, 0.24, 0.1)
+    }
+    sing(mut s, BUS_LEAD, false, 64.0, song, 12.0, LEAD, 0.24, 0.2)
+    sing(mut s, BUS_LEAD, false, 80.0, song, 12.0, LEAD, 0.24, 0.2)
+    for n in THEME { s.bell(BUS_LEAD, false, 48.0 + n.0, n.2 + 12.0, 2.4, 3.5, 0.28, 0.0) }
+    finish_score(move s, 0.4, true, false, 0.54, 0.5)
+}
+
+/// Hell. 144 beats a minute, 32 bars of thrash.
+priv fn compose_hell() -> Score {
+    let s = Sheet.new(144.0, 32)
+    let riff: [i8; 32] = [0, 0, -1, 0, 0, -1, 3, -1, 0, 0, -1, 0, 6, 5, 3, 1, 0, 0, -1, 0, 0, -1, 3, -1, 8, -1, 7, -1, 6, -1, 5, 1]
+    let burn = "ECGDECABECGDECAB"
+    for bar in 0..32u64 {
+        let b = bar.to_f32() * 4.0
+        let hush = bar >= 16 && bar < 20
+        let chorus = bar >= 20 && bar < 28
+        let (root, notes) = harmony(if chorus { burn.byte(bar - 20) } else if hush && bar % 2 == 1 { 'F' } else { 'E' })
+        let deep: f32 = if root > 34.0 { root - 12.0 } else { root }
+        if hush { chord(mut s, BUS_SYNTHS, false, b, 4.0, notes, DARK_CHOIR, 0.17) }
+        if chorus {
+            chord(mut s, BUS_SYNTHS, false, b, 4.0, notes, WARM_PAD, 0.12)
+            s.guitar(BUS_BASS, false, b, 1.9, deep + 12.0, true, 0.24)
+            s.guitar(BUS_BASS, false, b + 2.0, 0.9, deep + 12.0, true, 0.24)
+            s.guitar(BUS_BASS, false, b + 3.0, 0.9, deep + 12.0, true, 0.24)
+        }
+        for step in 0..16u64 {
+            let at = b + step.to_f32() * 0.25
+            let note = riff[(bar % 2) * 16 + step]
+            if !hush && !chorus && note >= 0 {
+                let n = 28.0 + note.to_f32()
+                s.guitar(BUS_BASS, false, at, if note > 0 { 0.4 } else { 0.22 }, n + 12.0, note > 0, 0.28)
+                s.play(BUS_BASS, false, at, 0.2, n, PULSE_BASS, 0.34, 0.0)
+            }
+            if chorus && step % 2 == 0 { s.play(BUS_BASS, false, at, 0.3, deep, PULSE_BASS, 0.4, 0.0) }
+            let beat = if hush { hit("X.......X.......", step) } else if chorus { hit("X.x.X.x.X.x.X.xx", step) } else { hit("X.xX..X.X.xX..x.", step) }
+            if beat > 0.0 { s.kick(false, at, 0.6 + beat * 0.25) }
+            if !hush && step % 8 == 4 { s.snare(false, at, 0.13, 0.6) }
+            if !hush && step % 2 == 0 { s.metal(false, at, if chorus { 0.18 } else { 0.05 }, if step % 4 == 0 { 0.2 } else { 0.13 }, 0.3) }
+            if hush && hit("X..x..X..x..X.x.", step) > 0.0 { s.anvil(false, at, 0.22, if step % 6 == 0 { -0.5 } else { 0.5 }) }
+            s.kick(true, at, if step % 2 == 0 { 0.55 } else { 0.42 })
+            let saw_line = GROWL
+            saw_line.sub = 0.0
+            saw_line.cut = 900.0
+            s.play(BUS_BASS, true, at, 0.12, deep + 24.0 + (if step % 4 == 3 { 1.0 } else { 0.0 }), saw_line, 0.2, 0.0)
+            if step % 4 == 2 { s.metal(true, at, 0.22, 0.2, -0.2) }
+        }
+        if bar % 4 == 0 && !hush { s.metal(false, b, 1.5, 0.3, -0.2) }
+        if hush { s.heartbeat(false, b, 0.8) }
+        if bar % 4 == 3 {
+            for t in 0..8u64 { s.tom(false, b + 2.0 + t.to_f32() * 0.25, 210.0 - t.to_f32() * 16.0, 0.42, t.to_f32() * 0.22 - 0.8) }
+        }
+        if bar % 2 == 0 { s.anvil(true, b + 1.0, 0.2, 0.6) }
+        chord(mut s, BUS_SYNTHS, true, b, 0.5, notes, STAB, 0.2)
+    }
+    let cry: [(f32, f32, f32); 9] = [(0.0, 2.0, 76.0), (2.0, 2.0, 79.0), (4.0, 6.0, 83.0), (10.0, 2.0, 84.0), (12.0, 4.0, 83.0), (16.0, 3.0, 82.0), (19.0, 1.0, 81.0), (20.0, 4.0, 79.0), (24.0, 7.5, 77.0)]
+    sing(mut s, BUS_LEAD, false, 32.0, cry, 0.0, SCREAM, 0.24, 0.0)
+    for n in THEME { s.bell(BUS_LEAD, false, 64.0 + n.0, n.2 + 12.0, 2.0, 3.5, 0.26, -0.2) }
+    sing(mut s, BUS_LEAD, false, 80.0, HOOK_ASK, 0.0, SCREAM, 0.24, 0.0)
+    sing(mut s, BUS_LEAD, false, 96.0, HOOK_ANSWER, 0.0, SCREAM, 0.24, 0.0)
+    sing(mut s, BUS_LEAD, true, 80.0, HOOK_ASK, 12.0, LEAD, 0.2, 0.4)
+    sing(mut s, BUS_LEAD, true, 96.0, HOOK_ANSWER, 12.0, LEAD, 0.2, 0.4)
+    finish_score(move s, 0.2, true, false, 0.48, 0.45)
+}
+
+/// The story theme. 72 beats a minute, 16 bars: rain, brass, a drone, and a heart that is slowing down.
+priv fn compose_noir() -> Score {
+    let s = Sheet.new(72.0, 16)
+    let chords: [(f32, [f32; 4]); 8] = [
+        (28.0, [47.0, 55.0, 62.0, 66.0]), (24.0, [43.0, 52.0, 59.0, 67.0]), (33.0, [45.0, 55.0, 60.0, 71.0]), (35.0, [42.0, 54.0, 57.0, 64.0])
+        (28.0, [47.0, 55.0, 62.0, 66.0]), (31.0, [43.0, 50.0, 59.0, 66.0]), (33.0, [45.0, 52.0, 60.0, 67.0]), (35.0, [42.0, 51.0, 57.0, 66.0])
+    ]
+    for c in 0..8u64 {
+        let b = c.to_f32() * 8.0
+        let (root, notes) = chords[c]
+        chord(mut s, BUS_SYNTHS, false, b, 7.6, notes, WARM_PAD, 0.2)
+        chord(mut s, BUS_SYNTHS, false, b + 0.1, 5.0, notes, BRASS, 0.1)
+        let drone = WARM_PAD
+        drone.cut = 220.0
+        drone.sub = 0.6
+        s.play(BUS_BASS, false, b, 7.7, root, drone, 0.42, 0.0)
+        s.heartbeat(false, b, 0.55)
+        s.heartbeat(false, b + 4.0, 0.4)
+        if c >= 4 {
+            for k in 0..8u64 {
+                if k != 3 && k != 6 { s.bell(BUS_LEAD, false, b + k.to_f32(), notes[(k * 3) % 4] + 24.0, 1.9, 3.0, 0.085, if k % 2 == 0 { -0.6 } else { 0.6 }) }
+            }
+        }
+    }
+    let horn: [(f32, f32, f32); 20] = [
+        (8.0, 1.0, 64.0), (9.0, 1.0, 67.0), (10.0, 4.0, 71.0), (14.0, 1.0, 69.0), (15.0, 1.0, 67.0), (16.0, 3.0, 72.0), (19.0, 1.0, 71.0), (20.0, 2.0, 69.0), (22.0, 2.0, 64.0)
+        (24.0, 3.5, 66.0), (27.5, 0.5, 67.0), (28.0, 3.6, 66.0), (34.0, 1.0, 67.0), (35.0, 1.0, 71.0), (36.0, 4.0, 76.0), (40.0, 1.5, 74.0), (41.5, 0.5, 72.0), (42.0, 5.0, 71.0)
+        (48.0, 6.0, 72.0), (56.0, 6.5, 75.0),
+    ]
+    let voice = BRASS
+    voice.cut = 700.0
+    voice.vibrato = 20.0
+    voice.scoop = 1.5
+    sing(mut s, BUS_LEAD, false, 0.0, horn, 0.0, voice, 0.42, 0.0)
+    finish_score(move s, 0.6, false, true, 0.62, 0.0)
+}
+
+/// The bosses. One engine, six machines. Fury is the second form.
+priv fn compose_boss(who: u32) -> Score {
+    let bpm: f32 = match who { 0 => 132.0, 1 => 124.0, 2 => 112.0, 3 => 138.0, 4 => 128.0, _ => 156.0 }
+    let s = Sheet.new(bpm, 16)
+    let riffs: [[i8; 16]; 6] = [
+        [0, 0, 12, 0, 0, 12, 0, 1, 0, 0, 12, 0, 6, 0, 5, 3]
+        [0, -1, 1, 0, -1, 0, 6, -1, 0, -1, 1, 0, 8, 7, 6, 1]
+        [0, -1, -1, 0, 3, -1, 0, -1, 6, -1, 5, 3, 0, -1, -2, -1]
+        [0, 0, -1, 0, 1, 1, -1, 1, 0, 0, -1, 0, 5, 4, 1, 0]
+        [0, -1, 0, 0, 0, -1, 0, 0, 7, -1, 7, 7, 6, -1, 6, 3]
+        [0, 0, 0, 3, 0, 0, 5, 0, 0, 6, 0, 0, 5, 3, 1, 0]
+    ]
+    let steps: [f32; 8] = [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, -2.0, -1.0]
+    for bar in 0..16u64 {
+        let b = bar.to_f32() * 4.0
+        let shift = steps[(bar / 2) % 8]
+        let rest = bar == 7 || bar == 15
+        for step in 0..16u64 {
+            let at = b + step.to_f32() * 0.25
+            let note = riffs[who.to_u64()][step]
+            let stop = rest && step >= 8
+            if note >= 0 && !stop {
+                let n = 28.0 + note.to_f32() + shift
+                if who == 5 { s.guitar(BUS_BASS, false, at, if note > 0 { 0.35 } else { 0.22 }, n + 12.0, note > 0, 0.28) }
+                s.play(BUS_BASS, false, at, 0.17, n, if who == 1 || who == 2 { GROWL } else { PULSE_BASS }, if who == 5 { 0.32 } else { 0.44 }, 0.0)
+                let mid = GROWL
+                mid.sub = 0.0
+                mid.cut = 800.0
+                s.play(BUS_BASS, true, at, 0.13, n + 24.0, mid, 0.26, 0.0)
+            }
+            if !stop && step % 4 == 0 { s.kick(false, at, 0.9) }
+            if !stop && who == 4 && hit("x.xxx.x.x.xxxxxx", step) > 0.0 { s.snare(false, at, 0.05, 0.2) }
+            if !stop && who == 3 && step % 8 == 2 { s.anvil(false, at, 0.2, if step == 2 { -0.5 } else { 0.5 }) }
+            if !stop && step % 8 == 4 { s.snare(false, at, 0.18, 0.58) }
+            if !stop { s.metal(false, at, if step % 4 == 2 { 0.16 } else { 0.035 }, if step % 4 == 2 { 0.18 } else { 0.1 }, 0.3) }
+            if step % 2 == 1 || step % 8 == 6 { s.kick(true, at, 0.6) }
+            if hit("..g....x..g.x..x", step) > 0.0 { s.snare(true, at, 0.08, 0.3) }
+        }
+        let (_, notes) = harmony(if shift == 1.0 { 'F' } else if shift < 0.0 { 'B' } else { 'E' })
+        if bar % 2 == 0 {
+            chord(mut s, BUS_SYNTHS, false, b, 0.6, notes, STAB, 0.24)
+            chord(mut s, BUS_SYNTHS, false, b + 1.75, 0.4, notes, STAB, 0.2)
+            chord(mut s, BUS_SYNTHS, true, b, 7.8, notes, DARK_CHOIR, 0.15)
+        }
+        if bar % 8 == 0 { s.metal(false, b, 1.8, 0.34, 0.0) }
+        if rest {
+            for t in 0..6u64 { s.tom(false, b + 2.5 + t.to_f32() * 0.25, 200.0 - t.to_f32() * 20.0, 0.55, t.to_f32() * 0.3 - 0.75) }
+            s.heartbeat(false, b + 2.0, 0.8)
+        }
+        if who == 0 && bar % 4 >= 2 {
+            for w in 0..4u64 { s.play(BUS_LEAD, false, b + w.to_f32(), 0.9, if w % 2 == 0 { 76.0 } else { 71.0 }, LEAD, 0.16, 0.5) }
+        }
+        if bar % 4 < 2 && bar % 2 == 0 {
+            for n in THEME { s.play(BUS_LEAD, false, b + n.0 * 0.5, n.1 * 0.45, n.2 + 12.0 + (if who == 1 && n.2 == 71.0 { -1.0 } else { 0.0 }), if who == 5 { SCREAM } else { LEAD }, 0.24, -0.1) }
+        }
+    }
+    sing(mut s, BUS_LEAD, true, 0.0, HOOK_ANSWER, if who == 1 { -12.0 } else { 0.0 }, SCREAM, 0.2, 0.15)
+    sing(mut s, BUS_LEAD, true, 32.0, HOOK_ANSWER, 0.0, SCREAM, 0.22, 0.15)
+    finish_score(move s, 0.24, true, false, 0.48, 0.46)
+}

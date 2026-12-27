@@ -1,0 +1,250 @@
+/// Light that falls on things. Everything that shines in a frame is gathered into one coarse map of the
+/// screen, once; then streets, walls, roofs, wreckage and ships are brightened by it. What shines itself,
+/// such as shots and sparks, is drawn afterwards and stays as it was.
+namespace bloodrun
+
+/// One light: where, how far it reaches in world units, its colour, and how strong it is in the middle.
+@derive(Copy)
+pub struct Light { pub x: f32, pub y: f32, pub r: f32, pub color: u32, pub power: f32 }
+
+/// A light that dies away, left by a blast.
+@derive(Copy)
+pub struct Flash { pub x: f32, pub y: f32, pub r: f32, pub color: u32, pub power: f32, pub life: f32, pub span: f32 }
+
+/// World units to a cell, and cells across and down, with one spare at the edge to blend towards.
+priv const CELL: f32 = 4.0
+priv const CELLS_W: i32 = 97
+priv const CELLS_H: i32 = 73
+/// The brightest a surface can be lit, as a multiple of its own colour. The cap also keeps a pile of
+/// blasts from turning into a white flash.
+priv const BRIGHTEST: f32 = 1.9
+/// Light that even a black surface gives back, 0 to 255: the shine of wet asphalt.
+priv const SHEEN: u32 = 15
+
+pub struct LightMap {
+    red: Vec<f32>
+    green: Vec<f32>
+    blue: Vec<f32>
+    /// Whether anything shines at all.
+    pub lit: bool
+}
+
+pub fn LightMap.new() -> LightMap {
+    let n = (CELLS_W * CELLS_H).to_u64()
+    LightMap { red: Vec.filled(n, 0.0), green: Vec.filled(n, 0.0), blue: Vec.filled(n, 0.0), lit: false }
+}
+
+pub fn LightMap.clear(mut m: LightMap) {
+    for v in mut m.red { v = 0.0 }
+    for v in mut m.green { v = 0.0 }
+    for v in mut m.blue { v = 0.0 }
+    m.lit = false
+}
+
+@inline
+priv fn LightMap.pour(mut m: LightMap, i: u64, color: u32, k: f32) {
+    m.red[i] = m.red[i] + ((color >> 16) & 0xFF).to_f32() * k
+    m.green[i] = m.green[i] + ((color >> 8) & 0xFF).to_f32() * k
+    m.blue[i] = m.blue[i] + (color & 0xFF).to_f32() * k
+}
+
+pub fn LightMap.add(mut m: LightMap, l: Light) {
+    if l.power <= 0.0 || l.r < 1.0 { return }
+    m.lit = true
+    let x0 = std.num.max(((l.x - l.r) / CELL).to_i32(), 0)
+    let x1 = std.num.min(((l.x + l.r) / CELL).to_i32() + 2, CELLS_W)
+    let y0 = std.num.max(((l.y - l.r) / CELL).to_i32(), 0)
+    let y1 = std.num.min(((l.y + l.r) / CELL).to_i32() + 2, CELLS_H)
+    let inv = 1.0 / (l.r * l.r)
+    let k = l.power / 255.0
+    for cy in y0..y1 {
+        let dy = cy.to_f32() * CELL - l.y
+        for cx in x0..x1 {
+            let dx = cx.to_f32() * CELL - l.x
+            let q = 1.0 - (dx * dx + dy * dy) * inv
+            if q > 0.0 { m.pour((cy * CELLS_W + cx).to_u64(), l.color, q * q * k) }
+        }
+    }
+}
+
+/// A band of light `thick` wide round a growing shock wave.
+pub fn LightMap.add_ring(mut m: LightMap, x: f32, y: f32, r: f32, thick: f32, color: u32, power: f32) {
+    if power <= 0.0 { return }
+    m.lit = true
+    for cy in std.num.max(((y - r - thick) / CELL).to_i32(), 0)..std.num.min(((y + r + thick) / CELL).to_i32() + 2, CELLS_H) {
+        let dy = cy.to_f32() * CELL - y
+        for cx in std.num.max(((x - r - thick) / CELL).to_i32(), 0)..std.num.min(((x + r + thick) / CELL).to_i32() + 2, CELLS_W) {
+            let dx = cx.to_f32() * CELL - x
+            let off = std.f32.abs(std.f32.sqrt(dx * dx + dy * dy) - r) / thick
+            if off < 1.0 { m.pour((cy * CELLS_W + cx).to_u64(), color, (1.0 - off) * power / 255.0) }
+        }
+    }
+}
+
+/// The light on one colour channel of a pixel. `light` is in 256ths. The brighter a surface already is, the
+/// less it gains, so snow and flesh keep their shape next to a blast.
+@inline
+priv fn lit_channel(p: u32, light: u32) -> u32 {
+    let v = p + ((((p + SHEEN) * light) >> 8) * std.num.min((262 - p) * 5 / 4, 256) >> 8)
+    if v > 255 { 255 } else { v }
+}
+
+/// Brightens what is drawn so far.
+pub fn LightMap.shine_on(m: LightMap, mut c: Canvas) {
+    if !m.lit { return }
+    let span = (CELL * RES_F).to_i32()
+    for y in c.top..c.low {
+        let cy = y / span
+        let v = (y - cy * span).to_f32() / span.to_f32()
+        for cx in 0..CELLS_W - 1 {
+            let i = (cy * CELLS_W + cx).to_u64()
+            let below = i + CELLS_W.to_u64()
+            // This row's light at the cell's left and right edge
+            let r0 = std.f32.min(m.red[i] + (m.red[below] - m.red[i]) * v, BRIGHTEST) * 256.0
+            let r1 = std.f32.min(m.red[i + 1] + (m.red[below + 1] - m.red[i + 1]) * v, BRIGHTEST) * 256.0
+            let g0 = std.f32.min(m.green[i] + (m.green[below] - m.green[i]) * v, BRIGHTEST) * 256.0
+            let g1 = std.f32.min(m.green[i + 1] + (m.green[below + 1] - m.green[i + 1]) * v, BRIGHTEST) * 256.0
+            let b0 = std.f32.min(m.blue[i] + (m.blue[below] - m.blue[i]) * v, BRIGHTEST) * 256.0
+            let b1 = std.f32.min(m.blue[i + 1] + (m.blue[below + 1] - m.blue[i + 1]) * v, BRIGHTEST) * 256.0
+            if r0 + r1 + g0 + g1 + b0 + b1 > 6.0 {
+                let step = 1.0 / span.to_f32()
+                for q in 0..span {
+                    let u = q.to_f32() * step
+                    let at = c.index(cx * span + q, y)
+                    let p = c.px[at]
+                    let r = lit_channel((p >> 16) & 0xFF, (r0 + (r1 - r0) * u).to_u32())
+                    let g = lit_channel((p >> 8) & 0xFF, (g0 + (g1 - g0) * u).to_u32())
+                    let b = lit_channel(p & 0xFF, (b0 + (b1 - b0) * u).to_u32())
+                    c.px[at] = 0xFF000000 | (r << 16) | (g << 8) | b
+                }
+            }
+        }
+    }
+}
+
+/// Leaves a light that fades over `span` seconds.
+pub fn flash_at(mut g: Game, x: f32, y: f32, r: f32, color: u32, power: f32, span: f32) {
+    if g.flashes.len() < 40 { g.flashes.push(Flash { x, y, r, color, power, life: span, span }) }
+}
+
+pub fn step_flashes(mut g: Game, dt: f32) {
+    let i: u64 = 0
+    while i < g.flashes.len() {
+        let f = g.flashes[i]
+        f.life -= dt
+        if f.life <= 0.0 { swap_drop(mut g.flashes, i) } else {
+            g.flashes[i] = f
+            i += 1
+        }
+    }
+}
+
+/// Gathers every light of this frame into `m`.
+pub fn gather_lights(g: Game, mut m: LightMap) {
+    m.clear()
+    if !g.feel.light || g.mode is .Title || g.mode is .Briefing || g.mode is .Victory { return }
+    let (sx, sy) = shake_offset(g)
+    for l in g.terrain.sign_lights(g.t) { m.add(l) }
+    for l in g.terrain.scene_lights(g.t) { m.add(l) }
+
+    let s = g.ship
+    if g.mode is .Playing || g.mode is .Descent {
+        let x = s.x + sx
+        let y = s.y + sy
+        let n = g.organs.count()
+        // A headlight that reaches ahead, softer the further it goes
+        m.add(Light { x, y: y - 44.0, r: 52.0, color: 0xFFA8C8E8, power: 0.34 })
+        m.add(Light { x, y: y - 92.0, r: 66.0, color: 0xFFA8C8E8, power: 0.2 })
+        m.add(Light { x, y: y + 26.0, r: 46.0, color: if n >= 5 { 0xFFE04020 } else { 0xFF3070FF }, power: 0.9 })
+        // The guns burn steadily while you hold fire: a strobe at their real pace would hurt to look at
+        if s.gun_wait > 0.0 { m.add(Light { x, y: y - 16.0, r: 62.0, color: gun_light(n), power: 0.42 }) }
+        if s.blood >= BLOOD_MAX { m.add(Light { x, y, r: 58.0, color: 0xFFE01020, power: 0.32 + 0.14 * std.f32.sin(g.t * 5.0) }) }
+    }
+    let shot_light = gun_light(g.organs.count())
+    for b in g.shots {
+        if b.kind == SHOT_BOLT { m.add(Light { x: b.x + sx, y: b.y + sy, r: 24.0, color: shot_light, power: 0.36 }) }
+        if b.kind == SHOT_WAVE { m.add(Light { x: b.x + sx, y: b.y + sy, r: 40.0, color: 0xFFE01830, power: 0.6 }) }
+        if b.kind == SHOT_BILE { m.add(Light { x: b.x + sx, y: b.y + sy, r: 26.0, color: 0xFFC08020, power: 0.5 }) }
+        if b.kind == SHOT_TEAR { m.add(Light { x: b.x + sx, y: b.y + sy, r: 20.0, color: 0xFFC03040, power: 0.4 }) }
+    }
+    for b in g.foe_shots { m.add(Light { x: b.x + sx, y: b.y + sy, r: 19.0, color: 0xFF80C020, power: 0.38 }) }
+    for o in g.orbs { m.add(Light { x: o.x + sx, y: o.y + sy, r: 17.0, color: 0xFFE01840, power: 0.4 }) }
+    for p in g.drops { m.add(Light { x: p.x + sx, y: p.y + sy, r: 60.0, color: 0xFFC03880, power: 0.6 }) }
+    for b in g.bits {
+        if b.kind == BIT_FIRE && b.size > 3.0 {
+            let z = b.life / b.span
+            m.add(Light { x: b.x + sx, y: b.y + sy, r: 12.0 + b.size * 3.0, color: 0xFFFF7820, power: z * 0.3 })
+        }
+    }
+    if s.ray_t > 0.0 { m.add(Light { x: s.ray_x + sx, y: s.ray_y + sy, r: 60.0, color: 0xFF50B0FF, power: 0.9 }) }
+    for a in g.arcs { m.add(Light { x: a.x1 + sx, y: a.y1 + sy, r: 48.0, color: 0xFFB060FF, power: 0.5 }) }
+    for b in g.bombs { m.add(Light { x: b.x + sx, y: b.y + sy, r: BOMB_R_PX * 1.6, color: 0xFFFF9020, power: 0.3 + b.t * 0.3 }) }
+    for p in g.plumes { m.add(Light { x: p.x + sx, y: p.y + sy, r: 60.0 + p.size * 70.0, color: 0xFFFF8030, power: std.f32.max(1.0 - p.t / p.span * 1.4, 0.0) * 1.2 }) }
+    if g.fallen is .Some(d) && !d.blown { m.add(Light { x: d.foe.x, y: d.foe.y, r: 90.0 + d.t * 50.0, color: 0xFFFFA050, power: 0.5 + d.t * 0.3 }) }
+    for f in g.flashes {
+        let z = f.life / f.span
+        let soft: f32 = if g.feel.flash { 1.0 } else { 0.4 }
+        m.add(Light { x: f.x + sx, y: f.y + sy, r: f.r * (1.15 - z * 0.15), color: f.color, power: f.power * z * z * soft })
+    }
+    for r in g.rings {
+        let fade = 1.0 - r.r / r.reach
+        m.add_ring(r.x + sx, r.y + sy, r.r, 26.0, r.color, fade * (if r.reach > 200.0 { 1.9 } else { 0.7 }))
+    }
+    if gaze_is_open(g) { m.add(Light { x: g.gaze.x + sx, y: g.gaze.y + sy, r: GAZE_R_PX * 1.7, color: 0xFFF070FF, power: 1.5 }) }
+    for f in g.foes { add_foe_light(g, mut m, f, sx, sy) }
+}
+
+priv fn gun_light(organs: u8) -> u32 { if organs >= 4 { 0xFFF03028 } else if organs >= 2 { 0xFFA050E0 } else { 0xFF4088FF } }
+
+priv fn add_foe_light(g: Game, mut m: LightMap, f: Foe, sx: f32, sy: f32) {
+    let x = f.x + sx
+    let y = f.y + sy
+    match f.kind {
+        // A searchlight that sweeps the street below, looking for you
+        1 => {
+            let a = std.f32.sin(f.t * 1.3 + f.seed * 6.0) * 0.7 + 1.5708
+            for k in 1..5u32 {
+                let d = 22.0 + k.to_f32() * 19.0
+                m.add(Light { x: x + std.f32.cos(a) * d, y: y + std.f32.sin(a) * d, r: 14.0 + k.to_f32() * 6.5, color: 0xFFE8F0FF, power: 0.62 - k.to_f32() * 0.07 })
+            }
+        }
+        3 | 11 => m.add(Light { x, y, r: 62.0, color: 0xFFE02838, power: 0.5 + 0.2 * std.f32.sin(f.t * 5.0) })
+        9 => m.add(Light { x, y, r: if f.phase == 0 { 34.0 } else { 58.0 }, color: 0xFFFF6818, power: 0.8 })
+        10 => m.add(Light { x, y, r: 56.0, color: 0xFFFF5820, power: 0.45 })
+        12 => {
+            // Lamps on its shoulders, always pointing down the avenue
+            m.add(Light { x: x - 14.0 * BODY, y: y + 56.0 * BODY, r: 34.0, color: 0xFFD8E8FF, power: 0.7 })
+            m.add(Light { x: x + 14.0 * BODY, y: y + 56.0 * BODY, r: 34.0, color: 0xFFD8E8FF, power: 0.7 })
+        }
+        13 => m.add(Light { x, y: y + 6.0 * BODY, r: 44.0, color: 0xFFFF40B0, power: 0.6 })
+        14 => m.add(Light { x, y: y + 8.0 * BODY, r: 74.0, color: 0xFFFF6820, power: 0.45 })
+        19 => {
+            // The siren turns slowly from red to blue and back
+            let turn = 0.5 + 0.5 * std.f32.sin(g.t * 5.0)
+            m.add(Light { x: x - 40.0 * BODY, y: y - 10.0 * BODY, r: 130.0, color: 0xFFFF1828, power: turn * 0.9 })
+            m.add(Light { x: x + 40.0 * BODY, y: y - 10.0 * BODY, r: 130.0, color: 0xFF2048FF, power: (1.0 - turn) * 0.9 })
+        }
+        20 => m.add(Light { x, y: y + 24.0 * BODY, r: 90.0, color: 0xFFB04028, power: 0.4 })
+        15 => m.add(Light { x, y: y + 14.0, r: 40.0, color: 0xFFFF7020, power: 0.7 })
+        16 => m.add(Light { x, y: y + 10.0, r: 80.0, color: 0xFFFF9030, power: 0.5 })
+        18 => if f.phase >= 100 { m.add(Light { x, y, r: 40.0, color: 0xFFE01830, power: 0.7 }) }
+        21 => m.add(Light { x, y, r: 130.0, color: 0xFF30A0A8, power: 0.5 })
+        23 => {
+            m.add(Light { x, y: y - 16.0, r: 120.0, color: 0xFF50A8FF, power: 0.5 })
+            m.add(Light { x, y: y + 36.0, r: 80.0, color: 0xFF50C8FF, power: if f.phase >= 1000 { 0.8 } else { 0.2 } })
+        }
+        22 => {
+            m.add(Light { x, y: y - 28.0 * BODY, r: 150.0, color: 0xFFB040FF, power: 0.42 })
+            m.add(Light { x, y: y + 34.0 * BODY, r: 70.0, color: 0xFFFF6020, power: 0.3 })
+        }
+        24 => {
+            m.add(Light { x: x - 20.0 * BODY, y, r: 78.0, color: 0xFFFF6010, power: 0.55 })
+            m.add(Light { x: x + 20.0 * BODY, y, r: 78.0, color: 0xFFFF6010, power: 0.55 })
+        }
+        _ => {}
+    }
+    // The gathering light before an attack falls on the ground too
+    if f.wait > 0.0 && f.wait < 0.4 && f.kind < WARDEN && f.kind != DART && f.kind != TICK && f.kind != WORM && f.kind != SAC && f.kind != STALKER && f.kind != SPIDER && f.kind != RIDER && f.kind != ZOMBIE && f.kind != MOSQUITO {
+        m.add(Light { x, y: y + 8.0 * BODY, r: 40.0, color: 0xFF90D030, power: (1.0 - f.wait / 0.4) * 0.6 })
+    }
+}

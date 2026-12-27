@@ -1,0 +1,456 @@
+/// The sound effects, made from scratch at startup. Every clip is stereo at the speakers' own rate and comes in
+/// `TAKES` versions, so the same event never sounds quite the same twice in a row.
+namespace bloodrun
+
+pub const SFX_RATE: f32 = 48000.0
+/// Versions of each clip.
+pub const TAKES: u32 = 3
+
+pub const CLIP_SHOT: u32 = 0
+pub const CLIP_BLOOD_SHOT: u32 = 1
+pub const CLIP_FOE_SHOT: u32 = 2
+pub const CLIP_FIREBALL: u32 = 3
+pub const CLIP_TEAR: u32 = 4
+pub const CLIP_HIT: u32 = 5
+pub const CLIP_WET_HIT: u32 = 6
+pub const CLIP_BOOM: u32 = 7
+pub const CLIP_SPLAT: u32 = 8
+pub const CLIP_CHEW: u32 = 9
+pub const CLIP_ORB: u32 = 10
+pub const CLIP_GROW: u32 = 11
+pub const CLIP_HURT: u32 = 12
+pub const CLIP_NOVA: u32 = 13
+pub const CLIP_NO: u32 = 14
+pub const CLIP_READY: u32 = 15
+pub const CLIP_WARN: u32 = 16
+pub const CLIP_ROAR: u32 = 17
+pub const CLIP_SCREAM: u32 = 18
+pub const CLIP_BEAT: u32 = 19
+pub const CLIP_FALL: u32 = 20
+pub const CLIP_STOMP: u32 = 21
+pub const CLIP_LOCK: u32 = 22
+/// The large explosion: bosses, bombs, limbs, and your own end.
+pub const CLIP_BLAST: u32 = 23
+pub const CLIPS: u32 = 24
+
+// Layer times are in milliseconds. Decay is the time to lose about 9 dB.
+priv struct Effect {
+    wave: Vec<f32>
+    rng: Rng
+}
+
+priv const FRAMES_MS: f32 = SFX_RATE / 1000.0
+priv const RAD_HZ: f32 = 6.2831853 / SFX_RATE
+
+priv fn ease_in(x: f32) -> f32 {
+    let a = std.f32.clamp(x, 0.0, 1.0)
+    a * a * (3.0 - 2.0 * a)
+}
+
+// A falling or rising resonator. The overtone dies before the fundamental.
+priv fn Effect.glide(mut e: Effect, at: f32, from: f32, to: f32, bend: f32, attack: f32, decay: f32, level: f32, edge: f32) {
+    let start = (at * FRAMES_MS).to_u64()
+    let stop = std.num.min(e.wave.len(), start + (decay * 7.0 * FRAMES_MS).to_u64())
+    let pitch = (from - to) * RAD_HZ
+    let slide = std.f32.exp(-1.0 / (FRAMES_MS * bend))
+    let release = std.f32.exp(-1.0 / (FRAMES_MS * decay))
+    let amp: f32 = 1.0
+    let p: f32 = 0.0
+    for i in start..stop {
+        let a = ease_in((i - start).to_f32() / (FRAMES_MS * attack))
+        let y = std.f32.sin(p + edge * amp * std.f32.sin(p))
+        e.wave[i] += level * a * amp * y
+        p += to * RAD_HZ + pitch
+        if p > 6.2831853 { p -= 6.2831853 }
+        pitch *= slide
+        amp *= release
+    }
+}
+
+priv fn Effect.ring(mut e: Effect, at: f32, hz: f32, attack: f32, decay: f32, level: f32) {
+    e.glide(at, hz, hz, 1.0, attack, decay, level, 0.0)
+}
+
+// State variable bandpass. The highest centre used here is 6 kHz.
+@derive(Copy)
+priv struct Cavity {
+    low: f32 = 0.0
+    band: f32 = 0.0
+}
+
+priv fn Cavity.resonate(mut c: Cavity, x: f32, f: f32, damping: f32) -> f32 {
+    c.low += f * c.band
+    c.band += f * (x - c.low - damping * c.band)
+    c.band
+}
+
+priv fn Effect.rush(mut e: Effect, at: f32, from: f32, to: f32, attack: f32, decay: f32, level: f32, damping: f32) {
+    let start = (at * FRAMES_MS).to_u64()
+    let stop = std.num.min(e.wave.len(), start + (decay * 7.0 * FRAMES_MS).to_u64())
+    let c = Cavity {}
+    let amp: f32 = 1.0
+    let release = std.f32.exp(-1.0 / (FRAMES_MS * decay))
+    for i in start..stop {
+        let a = ease_in((i - start).to_f32() / (FRAMES_MS * attack))
+        let f = RAD_HZ * (to + (from - to) * amp * amp)
+        let y = c.resonate(e.rng.signed(), f, damping)
+        e.wave[i] += level * a * amp * y * std.f32.sqrt(3.0 * damping / f)
+        amp *= release
+    }
+}
+
+// Scattered droplets or chips. A droplet changes pitch as it closes.
+priv fn Effect.scatter(mut e: Effect, at: f32, span: f32, count: u32, level: f32, wet: bool) {
+    for _ in 0..count {
+        let u = e.rng.unit()
+        let t = at + span * u * u
+        let g = level * (1.0 - 0.78 * u) * e.rng.range(0.5, 1.2)
+        let hz = e.rng.range(540.0, 2700.0)
+        let d = e.rng.range(4.0, 17.0)
+        if wet {
+            e.glide(t, hz * 0.27, hz, d, 1.3, d, g, 0.45)
+            e.rush(t, hz, 420.0, 1.0, d, g * 0.65, 0.52)
+        } else {
+            e.rush(t, hz * 2.0, hz, 0.4, d * 0.52, g, 0.86)
+            e.ring(t, hz, 0.55, d * 1.7, g * 0.8)
+        }
+    }
+}
+
+/// Burning air: noise under a lid that closes, churned by gusts. `from` and `to` are the lid in hertz.
+priv fn Effect.billow(mut e: Effect, at: f32, from: f32, to: f32, close: f32, attack: f32, decay: f32, level: f32) {
+    let start = (at * FRAMES_MS).to_u64()
+    let stop = std.num.min(e.wave.len(), start + (decay * 7.0 * FRAMES_MS).to_u64())
+    let one: f32 = 0.0
+    let two: f32 = 0.0
+    let seed = e.rng.next() % 9000
+    let lid = from
+    let shut = std.f32.exp(-1.0 / (FRAMES_MS * close))
+    let amp: f32 = 1.0
+    let release = std.f32.exp(-1.0 / (FRAMES_MS * decay))
+    let gust: f32 = 1.0
+    for i in start..stop {
+        let n = i - start
+        // Gusts come about fifteen times a second and never evenly
+        if n % 64 == 0 { gust = 0.45 + 1.1 * smooth_noise(n.to_f32() / SFX_RATE * 15.0, 3.0, seed) }
+        lid = to + (lid - to) * shut
+        let q = std.f32.min(lid * RAD_HZ, 0.9)
+        one += (e.rng.signed() - one) * q
+        two += (one - two) * q
+        let a = ease_in(n.to_f32() / (FRAMES_MS * attack))
+        // A narrower band of noise is quieter: make up for it
+        e.wave[i] += level * a * amp * gust * two * 1.5 / std.f32.sqrt(q)
+        amp *= release
+    }
+}
+
+/// An explosion in the order you hear one: the crack, the blow to the chest, the fire, then the city giving it
+/// back, a long roll, and what comes down afterwards. `size` stretches everything but the crack.
+priv fn Effect.explosion(mut e: Effect, k: f32, size: f32) {
+    e.rush(0.0, 6000.0, 2100.0, 0.4, 9.0, 2.6, 0.9)
+    e.rush(3.0, 2600.0, 700.0, 0.7, 26.0, 2.2, 0.85)
+    e.glide(0.0, 260.0, 52.0 * k, 26.0, 0.9, 62.0 * size, 6.4, 0.9)
+    e.glide(6.0, 92.0, 33.0 * k, 190.0 * size, 9.0, 300.0 * size, 1.7, 0.45)
+    e.billow(4.0, 5200.0, 300.0, 110.0 * size, 5.0, 185.0 * size, 2.0)
+    // Off the far walls, twice
+    e.rush(118.0 * size * k, 1500.0, 420.0, 7.0, 52.0, 0.62, 0.95)
+    e.glide(121.0 * size * k, 120.0, 47.0, 40.0, 9.0, 110.0, 0.75, 0.5)
+    e.rush(236.0 * size / k, 980.0, 280.0, 14.0, 88.0, 0.42, 0.95)
+    e.billow(120.0 * size, 900.0, 95.0, 480.0 * size, 160.0 * size, 640.0 * size, 1.25)
+    e.scatter(140.0 * size, 1350.0 * size, (46.0 * size).to_u32(), 0.3, false)
+}
+
+/// The gun as it always was: a saw that dives, a breath of noise, a little drive, made at half rate and drawn
+/// out. Its roughness is its character. Takes differ only in the noise.
+priv fn old_gun(blood: bool, take: u32) -> Pressed {
+    let (seconds, f0, f1, slide, noise, bright, edge, drive, gain): (f32, f32, f32, f32, f32, f32, f32, f32, f32) = if blood { (0.14, 620.0, 90.0, 24.0, 0.5, 0.45, 0.7, 2.5, 0.55) } else { (0.11, 1500.0, 260.0, 26.0, 0.15, 0.9, 0.6, 1.5, 0.5) }
+    let rng = Rng { state: ((if blood { 2u32 } else { 1u32 }) + take * 24) * 7919 % 100003 + 1 }
+    let n = (seconds * 24000.0).to_u64()
+    let wave: Vec<f32> = Vec.with_capacity(n + 1)
+    let turn: f32 = 0.0
+    let low: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / 24000.0
+        turn = std.f32.fract(turn + (f1 + (f0 - f1) * std.f32.exp(- slide * t)) / 24000.0)
+        let tone = std.f32.sin(turn * 6.2832) * (1.0 - edge) + (turn * 2.0 - 1.0) * edge
+        low += (rng.signed() - low) * bright
+        let tail = std.f32.min((seconds - t) * 60.0, 1.0)
+        // Only the first half of a millisecond and the last few are softened, against clicks
+        let ends = std.f32.min(std.f32.min(i.to_f32() / 14.0, 1.0), std.f32.max((n - i).to_f32() - 60.0, 0.0) / 72.0)
+        wave.push(soft_clip((tone + low * noise) * drive) * std.f32.exp(-7.0 * t) * gain * tail * std.f32.min(ends, 1.0))
+    }
+    wave.push(0.0)
+    let out: Vec<i16> = Vec.with_capacity(n * 4)
+    for i in 0..n {
+        for x in [wave[i], (wave[i] + wave[i + 1]) * 0.5] { for _ in 0..2u32 { out.push((x * 32000.0).to_i16()) } }
+    }
+    Pressed { samples: move out }
+}
+
+priv fn Effect.blast(mut e: Effect, t: f32, k: f32, scale: f32) {
+    e.rush(t, 5200.0, 1450.0, 0.55, 19.0, 0.77, 0.9)
+    e.rush(t + 2.0, 1680.0, 170.0, 4.0, 126.0 * scale, 0.74, 0.88)
+    e.glide(t, 241.0, 37.0 * k, 24.0, 2.0, 228.0 * scale, 1.25, 0.72)
+    e.rush(t + 9.0, 250.0, 48.0, 20.0, 334.0 * scale, 0.92, 0.75)
+    e.rush(t + 65.0 * k, 730.0, 115.0, 6.0, 166.0 * scale, 0.36, 0.9)
+    e.rush(t + 154.0 * k, 275.0, 60.0, 13.0, 123.0 * scale, 0.49, 0.81)
+    e.scatter(t + 55.0, 966.0 * scale, 48, 0.38, false)
+}
+
+// A ragged pair of vocal folds drives three moving mouth resonances.
+priv fn Effect.throat(mut e: Effect, k: f32, scream: bool) {
+    let chest = Cavity {}
+    let mouth = Cavity {}
+    let teeth = Cavity {}
+    let phase: f32 = 0.0
+    let jitter: f32 = 0.0
+    let n = e.wave.len()
+    for i in 0..n {
+        let t = i.to_f32() / SFX_RATE
+        let u = i.to_f32() / n.to_f32()
+        let open = ease_in(u * 4.8) * (1.0 - ease_in((u - 0.32) * 1.55))
+        let air = e.rng.signed()
+        jitter += 0.007 * (air - jitter)
+        let tremor = std.f32.sin(t * 43.0 * k + 1.6 * std.f32.sin(t * 11.0))
+        let hz = if scream { 314.0 + 420.0 * open + 29.0 * tremor } else { 41.0 + 30.0 * open + 4.0 * tremor }
+        phase += RAD_HZ * hz * k * (1.0 + jitter * 1.8)
+        if phase > 12.56637 { phase -= 12.56637 }
+        let fold = std.f32.sin(phase)
+        let pulse = fold / (1.05 - std.f32.cos(phase))
+        let x = pulse * (0.75 + 0.32 * std.f32.sin(phase * 0.5)) + air * 1.7
+        let size: f32 = if scream { 2.2 } else { 1.0 }
+        let a = chest.resonate(x, RAD_HZ * size * (240.0 + open * 295.0), 0.24)
+        let b = mouth.resonate(x, RAD_HZ * size * (760.0 + open * 390.0 + tremor * 62.0), 0.18)
+        let c = teeth.resonate(x, RAD_HZ * (1990.0 + open * 685.0), 0.22)
+        // The jaw catches, then opens for a second bellow.
+        let catch_at = u - 0.54 * k
+        let jaw = if scream { 1.0 } else { 1.0 - 0.66 * std.f32.exp(-catch_at * catch_at * 129.0) }
+        let env = jaw * ease_in(u * 18.0) * (1.0 - ease_in((u - 0.64) * 2.78))
+        e.wave[i] += env * (0.86 + tremor * 0.14) * (fold + 0.61 * a + 0.43 * b + 0.21 * c)
+    }
+}
+
+priv fn Effect.layers(mut e: Effect, clip: u32, k: f32) {
+    match clip {
+        CLIP_FOE_SHOT => {
+            e.rush(0.0, 2700.0, 830.0, 0.7, 17.0, 0.32, 0.7)
+            e.glide(0.0, 398.0 * k, 817.0 * k, 42.0, 2.0, 72.0, 0.82, 0.63)
+            e.glide(6.0, 520.0, 867.0 * k, 59.0, 8.0, 48.0, 0.36, 0.28)
+        }
+        CLIP_FIREBALL => {
+            e.rush(0.0, 3720.0, 810.0, 2.0, 83.0, 0.48, 0.92)
+            e.rush(0.0, 940.0, 120.0, 57.0, 165.0, 1.0, 0.65)
+            e.glide(4.0, 214.0, 59.0 * k, 90.0, 27.0, 134.0, 0.78, 0.81)
+            e.scatter(32.0, 290.0, 21, 0.25, false)
+        }
+        CLIP_TEAR => {
+            e.rush(0.0, 3700.0, 780.0, 0.7, 21.0, 0.35, 0.7)
+            e.glide(1.0, 208.0, 1040.0 * k, 58.0, 2.0, 71.0, 0.89, 0.36)
+            e.scatter(6.0, 147.0, 16, 0.55, true)
+        }
+        CLIP_HIT => {
+            e.rush(0.0, 5900.0, 1450.0, 0.46, 7.0, 0.45, 0.8)
+            e.glide(0.2, 710.0, 367.0 * k, 3.2, 0.65, 27.0, 0.85, 0.36)
+            e.ring(0.6, 1078.0 * k, 0.8, 33.0, 0.8)
+            e.ring(1.1, 1789.0 / k, 0.55, 24.0, 0.72)
+            e.ring(0.8, 2710.0 * k, 0.5, 15.0, 0.5)
+            e.ring(0.0, 4137.0 * k, 0.42, 8.0, 0.23)
+            e.rush(2.0, 1020.0, 610.0, 2.0, 25.0, 0.32, 0.51)
+        }
+        CLIP_WET_HIT => {
+            e.glide(0.0, 410.0, 112.0 * k, 13.0, 0.9, 43.0, 1.0, 0.54)
+            e.rush(0.0, 1890.0, 245.0, 0.65, 26.0, 0.55, 0.72)
+            e.scatter(2.0, 85.0, 15, 0.4, true)
+        }
+        CLIP_BOOM => e.explosion(k, 1.0)
+        CLIP_BLAST => e.explosion(k * 0.84, 1.75)
+        CLIP_SPLAT => {
+            e.glide(0.0, 320.0, 53.0 * k, 32.0, 1.0, 111.0, 1.1, 0.7)
+            e.rush(0.0, 4670.0, 340.0, 0.6, 49.0, 0.56, 0.88)
+            e.rush(9.0, 420.0, 165.0, 6.0, 135.0, 0.75, 0.53)
+            e.scatter(8.0, 390.0, 43, 0.61, true)
+        }
+        CLIP_CHEW => {
+            e.rush(0.0, 2700.0, 420.0, 1.0, 43.0, 0.62, 0.76)
+            e.scatter(2.0, 89.0, 24, 0.54, false)
+            e.glide(47.0 * k, 295.0, 91.0, 16.0, 2.0, 55.0, 0.93, 0.7)
+            e.scatter(52.0 * k, 113.0, 20, 0.66, true)
+        }
+        CLIP_ORB => {
+            e.ring(12.0 * (k - 0.95), 660.0, 1.6, 137.0, 1.0)
+            e.ring(1.4 * k, 1323.0, 2.2, 53.0, 0.28)
+            e.ring(0.0, 2050.0 * k, 0.7, 24.0, 0.16)
+            e.glide(0.0, 384.0 * k, 660.0, 9.0, 1.5, 23.0, 0.35, 0.1)
+        }
+        CLIP_GROW => {
+            e.scatter(0.0, 735.0, 64, 0.48, true)
+            e.glide(0.0, 49.0 * k, 164.81, 225.0, 5.0, 470.0, 1.0, 1.25)
+            e.rush(1.0, 185.0, 1210.0, 35.0, 276.0, 0.49, 0.23)
+            e.ring(393.0, 246.94, 65.0, 320.0, 0.63)
+            e.ring(526.0, 329.63, 23.0, 293.0, 0.51)
+            e.ring(603.0, 493.88, 42.0, 215.0, 0.32)
+        }
+        CLIP_HURT => {
+            e.rush(0.0, 5100.0, 450.0, 0.7, 49.0, 0.7, 0.85)
+            e.glide(0.0, 396.0, 103.0 * k, 70.0, 2.0, 159.0, 1.0, 1.27)
+            e.glide(9.0, 460.0 * k, 118.0, 73.0, 5.0, 137.0, 0.6, 0.85)
+            e.rush(89.0, 1080.0, 210.0, 3.0, 83.0, 0.46, 0.45)
+        }
+        CLIP_NOVA => {
+            e.rush(0.0, 180.0, 3200.0, 246.0, 117.0, 2.4, 0.37)
+            e.glide(0.0, 68.0, 910.0 * k, 544.0, 270.0, 108.0, 2.7, 0.7)
+            e.blast(281.0, k, 1.55)
+            e.glide(301.0, 760.0, 82.4, 161.0, 6.0, 320.0, 0.67, 1.1)
+            e.rush(320.0, 3700.0, 340.0, 40.0, 362.0, 0.47, 0.78)
+        }
+        CLIP_NO => {
+            e.glide(0.0, 212.0 * k, 125.0, 39.0, 2.0, 68.0, 1.0, 0.79)
+            e.ring(4.0, 146.0 * k, 3.0, 53.0, 0.38)
+            e.rush(0.0, 970.0, 250.0, 1.0, 29.0, 0.25, 0.6)
+        }
+        CLIP_READY => {
+            e.ring(0.0, 246.94, 2.0, 122.0, 0.89)
+            e.ring(1.0, 494.0 * k, 3.0, 71.0, 0.27)
+            e.ring(161.0 * k, 329.63, 2.0, 197.0, 1.0)
+            e.ring(162.0 * k, 659.26, 4.0, 135.0, 0.36)
+            e.ring(166.0 * k, 1330.0 / k, 6.0, 66.0, 0.16)
+        }
+        CLIP_WARN => {
+            for j in 0..3u32 {
+                let t = j.to_f32() * 754.0 * k
+                e.glide(t, 164.81, 174.61, 190.0, 57.0, 318.0, 1.0, 1.13)
+                e.glide(t + 25.0, 329.63 * k, 349.23, 126.0, 103.0, 325.0, 0.43, 0.6)
+                e.rush(t, 1150.0, 345.0, 67.0, 214.0, 0.2, 0.26)
+            }
+        }
+        CLIP_ROAR => {
+            e.throat(k, false)
+            e.glide(0.0, 131.0, 34.0 * k, 404.0, 6.0, 955.0, 1.29, 0.9)
+            e.glide(64.0, 210.0, 92.0 / k, 650.0, 98.0, 798.0, 0.82, 1.2)
+            e.rush(0.0, 1520.0, 316.0, 2.0, 292.0, 0.72, 0.89)
+            e.scatter(1040.0 * k, 454.0, 31, 0.57, false)
+            e.rush(1020.0 * k, 860.0, 120.0, 201.0, 370.0, 0.85, 0.64)
+        }
+        CLIP_SCREAM => {
+            e.throat(k, true)
+            e.rush(0.0, 4300.0, 910.0, 2.0, 161.0, 0.87, 0.75)
+            e.glide(9.0, 1080.0 * k, 318.0, 275.0, 28.0, 232.0, 0.8, 0.7)
+        }
+        CLIP_BEAT => {
+            e.glide(0.0, 114.0, 49.0 * k, 22.0, 3.0, 83.0, 1.0, 0.27)
+            e.rush(0.0, 395.0, 87.0, 2.0, 46.0, 0.37, 0.57)
+            e.glide(148.0 * k, 128.0, 61.0, 21.0, 6.0, 61.0, 0.65, 0.23)
+            e.rush(149.0 * k, 540.0, 96.0, 4.0, 34.0, 0.23, 0.7)
+        }
+        CLIP_FALL => {
+            e.rush(0.0, 3700.0, 315.0, 115.0, 1410.0, 0.69, 0.9)
+            e.glide(0.0, 965.0 * k, 57.0, 1205.0, 21.0, 1470.0, 0.88, 0.88)
+            e.glide(0.0, 481.0, 38.0 * k, 1170.0, 68.0, 1550.0, 0.82, 1.0)
+            e.rush(420.0, 1450.0, 118.0, 920.0, 1180.0, 0.98, 0.29)
+            e.rush(1730.0, 420.0, 76.0, 582.0, 819.0, 0.65, 0.66)
+        }
+        CLIP_STOMP => {
+            e.rush(0.0, 3500.0, 490.0, 0.8, 34.0, 0.78, 0.89)
+            e.glide(2.0, 190.0, 41.0 * k, 22.0, 2.0, 152.0, 1.45, 0.41)
+            e.ring(5.0, 243.0 / k, 2.0, 102.0, 0.45)
+            e.ring(5.0, 579.0 * k, 2.0, 66.0, 0.31)
+            e.rush(26.0, 215.0, 70.0, 18.0, 195.0, 0.73, 0.74)
+            e.scatter(19.0, 587.0, 34, 0.37, false)
+        }
+        _ => {
+            e.rush(0.0, 5750.0, 1600.0, 0.5, 9.0, 0.57, 0.64)
+            e.ring(1.0, 1245.0 * k, 0.8, 26.0, 0.74)
+            e.ring(69.0, 1661.0, 1.0, 67.0, 0.88)
+            e.ring(70.0, 2590.0 / k, 0.8, 37.0, 0.35)
+        }
+    }
+}
+
+// Duration, mix RMS, peak ceiling and reflection level.
+priv fn effect_mix(clip: u32) -> (f32, f32, f32, f32) {
+    match clip {
+        CLIP_FOE_SHOT => (180.0, 0.13, 0.39, 0.2)
+        CLIP_FIREBALL => (417.0, 0.17, 0.71, 0.35)
+        CLIP_TEAR => (195.0, 0.17, 0.46, 0.23)
+        CLIP_HIT => (94.0, 0.27, 0.72, 0.18)
+        CLIP_WET_HIT => (122.0, 0.313, 0.73, 0.22)
+        CLIP_BOOM => (2800.0, 0.205, 1.0, 0.34)
+        CLIP_BLAST => (4800.0, 0.215, 1.0, 0.38)
+        CLIP_SPLAT => (470.0, 0.21, 0.78, 0.33)
+        CLIP_CHEW => (208.0, 0.335, 0.83, 0.27)
+        CLIP_ORB => (211.0, 0.245, 0.49, 0.17)
+        CLIP_GROW => (1300.0, 0.205, 0.84, 0.32)
+        CLIP_HURT => (450.0, 0.313, 0.87, 0.24)
+        CLIP_NOVA => (2000.0, 0.21, 0.99, 0.38)
+        CLIP_NO => (140.0, 0.17, 0.48, 0.16)
+        CLIP_READY => (700.0, 0.092, 0.32, 0.25)
+        CLIP_WARN => (2400.0, 0.137, 0.48, 0.31)
+        CLIP_ROAR => (1900.0, 0.28, 0.99, 0.31)
+        CLIP_SCREAM => (600.0, 0.20, 0.59, 0.26)
+        CLIP_BEAT => (400.0, 0.335, 0.91, 0.16)
+        CLIP_FALL => (4000.0, 0.13, 0.69, 0.39)
+        CLIP_STOMP => (768.0, 0.238, 0.83, 0.27)
+        _ => (350.0, 0.056, 0.28, 0.21)
+    }
+}
+
+priv fn Effect.press(mut e: Effect, rms: f32, peak: f32, width: f32) -> Pressed {
+    let n = e.wave.len()
+    let fade = std.num.max(1680.0, n.to_f32() * 0.21)
+    let energy: f32 = 0.0
+    let spread: f32 = 0.0
+    let side: Vec<f32> = Vec.with_capacity(n)
+    let high: Vec<f32> = Vec.with_capacity(n)
+    let bass: f32 = 0.0
+    let dc: f32 = 0.0
+    let low_mid: f32 = 0.0
+    let prev: f32 = 0.0
+    let older: f32 = 0.0
+    for i in 0..n {
+        // Binomial low-pass before the soft knee. Only the upper band reflects.
+        dc += 0.002 * (e.wave[i] - dc)
+        let dry = e.wave[i] - dc
+        let smooth = (dry + 2.0 * prev + older) * 0.25
+        older = prev
+        prev = dry
+        bass += 0.041 * (smooth - bass)
+        low_mid += 0.041 * (smooth - bass - low_mid)
+        high.push(smooth - bass - low_mid)
+        let echo: f32 = if i >= 811 {
+            high[i - 179] - 0.76 * high[i - 421] + 0.57 * high[i - 811]
+        } else if i >= 421 {
+            high[i - 179] - 0.76 * high[i - 421]
+        } else if i >= 179 { high[i - 179] } else { 0.0 }
+        let env = ease_in((n - i).to_f32() / fade)
+        let mid = smooth * env
+        let s = echo * env
+        e.wave[i] = mid
+        side.push(s)
+        energy += mid * mid
+        spread += s * s
+    }
+    let gain = rms * std.f32.sqrt(n.to_f32() / energy) * 1.14
+    let wide = width * std.f32.sqrt(energy / spread)
+    let out: Vec<i16> = Vec.with_capacity(n * 2)
+    for i in 0..n {
+        let s = side[i] * wide
+        out.push(effect_sample((e.wave[i] + s) * gain, peak))
+        out.push(effect_sample((e.wave[i] - s) * gain, peak))
+    }
+    Pressed { samples: move out }
+}
+
+priv fn effect_sample(x: f32, peak: f32) -> i16 {
+    let z = x / peak
+    (32000.0 * x / std.f32.sqrt(1.0 + z * z)).to_i16()
+}
+
+/// Render one deterministic stereo take at the device rate.
+pub fn render_clip(clip: u32, take: u32) -> Pressed {
+    if clip == CLIP_SHOT || clip == CLIP_BLOOD_SHOT { return old_gun(clip == CLIP_BLOOD_SHOT, take) }
+    let (ms, rms, peak, width) = effect_mix(clip)
+    let e = Effect { wave: Vec.filled((ms * FRAMES_MS).to_u64(), 0.0), rng: Rng { state: 79331 + clip * 997 + take * 31013 } }
+    let k = 0.966 + take.to_f32() * 0.034 + e.rng.range(-0.006, 0.006)
+    e.layers(clip, k)
+    e.press(rms, peak, width)
+}

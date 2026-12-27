@@ -1,0 +1,29 @@
+/// The same dozen effects in each set of sounds, then in each world, then the lo-fi themes (6 is the
+/// original), to compare by ear. Writes out/set-N.f32, out/world-N.f32 and out/lofi-N.f32: 48 kHz stereo floats.
+namespace bloodrun.compare
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("out")?
+        let art = bloodrun.bake_art()
+        let m = bloodrun.Mixer.new()
+        assert m.load_recordings("assets/recordings.bin")
+        let g = bloodrun.Game.new(5)
+        bloodrun.start_run(mut g, art, 0)
+        g.feel.music = 0
+        let line: [(u32, u32, f32); 14] = [(10, bloodrun.CLIP_SHOT, 0.34), (18, bloodrun.CLIP_SHOT, 0.34), (26, bloodrun.CLIP_SHOT, 0.34), (28, bloodrun.CLIP_HIT, 0.4), (36, bloodrun.CLIP_HIT, 0.4), (60, bloodrun.CLIP_WET_HIT, 0.4), (75, bloodrun.CLIP_SPLAT, 0.7), (130, bloodrun.CLIP_FOE_SHOT, 0.4), (160, bloodrun.CLIP_CHEW, 0.8), (200, bloodrun.CLIP_SCREAM, 0.6), (250, bloodrun.CLIP_STOMP, 0.9), (320, bloodrun.CLIP_BOOM, 0.8), (430, bloodrun.CLIP_ROAR, 1.0), (560, bloodrun.CLIP_BLAST, 1.0)]
+        for n in 0..16u32 {
+            g.feel.sounds = if n < 3 { n } else if n < 9 { bloodrun.SOUNDS_GENERATED } else if n < 15 { bloodrun.SOUNDS_WORLDS } else { bloodrun.SOUNDS_ORIGINAL }
+            g.feel.places = n >= 3
+            g.stage = if n < 3 || n == 15 { 0 } else { (n - 3) % 6 }
+            for _ in 0..400u32 { let _ = m.mix(mut g, 800) }
+            let b = std.bytes.Bytes.new()
+            for i in 0..780u32 {
+                for q in line { if q.0 == i { g.cues.push(bloodrun.Cue { clip: q.1, gain: q.2 }) } }
+                for x in m.mix(mut g, 800) { b.push_u32_le(x.to_bits()) }
+            }
+            let name = if n < 3 { "set-$n" } else if n < 9 { "world-${n - 3}" } else { "lofi-${n - 9}" }
+            std.sys.Fs.write("out/$name.f32", std.bytes.Bytes.into_vec(move b))?
+        }
+    }
+}

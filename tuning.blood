@@ -1,0 +1,187 @@
+/// Every number that shapes how the game feels, with its unit in the name. Change one at a time:
+/// double it or halve it first, then settle.
+namespace bloodrun
+
+// Movement
+pub const SHIP_SPEED_PX_S: f32 = 205.0
+/// Speed while the precise key is held: slow enough to thread a gap between two shots.
+pub const SHIP_PRECISE_PX_S: f32 = 85.0
+pub const SHIP_START_S: f32 = 0.055
+pub const SHIP_STOP_S: f32 = 0.045
+pub const SHIP_TURN_BOOST: f32 = 2.0
+
+/// How large ships and foes appear next to the size they are modelled at in art.blood. Smaller shows more of
+/// the fight. Radii and gun positions follow it.
+pub const BODY: f32 = 0.78
+
+// Forgiveness. The ship is drawn about 35 px wide.
+pub const HURT_RADIUS_PX: f32 = 3.5
+/// The ring that marks the spot shots can hit: faint in the clear, full when a shot is this close.
+pub const CORE_ALERT_PX: f32 = 56.0
+pub const PICKUP_RADIUS_PX: f32 = 20.0
+pub const ORB_PULL_RADIUS_PX: f32 = 84.0
+/// A fresh pair of organs cannot be taken for this long, so nobody picks one by accident.
+pub const ORGAN_CHOICE_DELAY_S: f32 = 0.35
+/// Where organs stop sinking: high enough that their labels clear the bars.
+pub const ORGAN_REST_Y_PX: f32 = 208.0
+pub const MERCY_S: f32 = 1.1
+/// A nova pressed this long before the meter fills still goes off, if the meter was at least this full.
+pub const NOVA_BUFFER_S: f32 = 0.15
+pub const NOVA_NEARLY: f32 = 95.0
+pub const FOE_HOLD_FIRE_S: f32 = 0.5
+/// Foes cannot be hurt until they are this far into view, so every fight happens where you can see it.
+pub const FOE_SAFE_ABOVE_PX: f32 = 16.0
+/// Extra life for ordinary foes in each later world.
+pub const FOE_LIFE_PER_STAGE: f32 = 0.2
+/// The Gaze of the foundry: its size, how fast it hunts you, and how long you may stand in it.
+pub const GAZE_R_PX: f32 = 32.0
+pub const GAZE_SPEED_PX_S: f32 = 62.0
+pub const GAZE_LIMIT_S: f32 = 0.9
+/// How long it looks away after it has caught you.
+pub const GAZE_REST_S: f32 = 3.5
+pub const AIMED_SHOT_GAP_S: f32 = 0.12
+/// How much faster than written enemies come round to their next attack, and how fast their shots fly.
+pub const FOE_PACE: f32 = 1.15
+pub const BOSS_PACE: f32 = 1.25
+/// How long a boss's name fills the screen. It holds its fire until then.
+pub const BOSS_CARD_S: f32 = 3.0
+/// What a limb can take, as a share of its boss's life, and how much of a hit on a limb the boss feels too.
+pub const ARM_LIFE: f32 = 0.075
+pub const LEG_LIFE: f32 = 0.055
+pub const BLADE_LIFE: f32 = 0.022
+pub const LIMB_SHARE: f32 = 0.5
+/// What losing a limb costs the boss, and how long it reels.
+pub const SEVER_COST: f32 = 0.03
+pub const STAGGER_S: f32 = 1.1
+/// Below this share of its life a boss makes its last stand, and attacks this much faster still.
+pub const LAST_STAND_SHARE: f32 = 0.2
+pub const LAST_STAND_PACE: f32 = 1.35
+/// How a boss dies: it burns this long, falls silent this long, then goes up. The victory lap starts later.
+pub const FALL_BURN_S: f32 = 3.0
+pub const FALL_HUSH_S: f32 = 0.6
+pub const FALL_END_S: f32 = 7.4
+pub const FOE_SHOT_PACE: f32 = 1.12
+/// Seconds between the extra attacks of a boss's second form.
+pub const RAGE_GAP_S: f32 = 2.6
+
+// Fire power
+pub const GUN_PERIOD_S: f32 = 0.105
+pub const GUN_DAMAGE: f32 = 10.0
+/// Organs needed for the second and third pair of guns.
+pub const SECOND_GUNS_AT: u8 = 2
+pub const THIRD_GUNS_AT: u8 = 5
+/// Organs at which the guns change what they fire.
+pub const HELIX_AT: u8 = 2
+pub const LANCES_AT: u8 = 4
+pub const HELLFIRE_AT: u8 = 7
+pub const BONE_PERIOD_S: f32 = 0.24
+/// Once to each foe a shard passes through.
+pub const BONE_DAMAGE: f32 = 18.0
+pub const EYE_PERIOD_S: f32 = 0.62
+pub const EYE_DAMAGE: f32 = 17.0
+pub const HEART_PERIOD_S: f32 = 1.5
+pub const HEART_DAMAGE: f32 = 26.0
+pub const BITE_DAMAGE_S: f32 = 260.0
+/// Life for each foe eaten, by maw level.
+pub const EAT_HEAL: [f32; 2] = [4.0, 6.0]
+/// The most life eating can give at once, and how much of that room returns each second.
+pub const EAT_HEAL_MAX: f32 = 24.0
+pub const HUNGER_LIFE_S: f32 = 6.0
+/// The eye's ray at level 2: how often, how long, and its damage while it burns.
+pub const RAY_PERIOD_S: f32 = 1.7
+pub const RAY_S: f32 = 0.4
+pub const RAY_DAMAGE_S: f32 = 150.0
+/// The bone saw at level 2: it bites this hard, this often, for as long as it touches.
+pub const SAW_PERIOD_S: f32 = 1.5
+pub const SAW_DAMAGE: f32 = 13.0
+pub const BITE_GAP_S: f32 = 0.1
+pub const BILE_PERIOD_S: f32 = 1.15
+pub const BILE_DAMAGE: f32 = 34.0
+pub const BILE_R_PX: f32 = 30.0
+pub const ARC_PERIOD_S: f32 = 0.85
+pub const ARC_DAMAGE: f32 = 20.0
+pub const ARC_REACH_PX: f32 = 130.0
+pub const WAVE_DAMAGE: f32 = 16.0
+pub const LASH_DAMAGE_S: f32 = 95.0
+pub const LASH_REACH_PX: f32 = 92.0
+pub const NOVA_DAMAGE: f32 = 420.0
+
+// Life and blood
+pub const LIFE_MAX: f32 = 100.0
+pub const BLOOD_MAX: f32 = 100.0
+pub const BULLET_HURT: f32 = 16.0
+/// Life from each drop of living blood.
+pub const ORB_HEAL: f32 = 0.25
+/// A boss bleeds each time it loses this share of its life: so many drops of living blood each time.
+pub const BOSS_BLEED_SHARE: f32 = 0.05
+pub const BOSS_BLEED_ORBS: u32 = 5
+pub const RAM_HURT: f32 = 25.0
+pub const LIVES: u32 = 3
+
+// Impact
+pub const HIT_FLASH_S: f32 = 0.05
+pub const SHAKE_DRAIN_S: f32 = 1.7
+pub const SHAKE_PX: f32 = 9.0
+pub const HIT_STOP_SMALL_S: f32 = 0.018
+pub const HIT_STOP_BIG_S: f32 = 0.07
+pub const HIT_STOP_BOSS_S: f32 = 0.2
+pub const SLOW_MOTION_RATE: f32 = 0.28
+pub const SLOW_MOTION_S: f32 = 0.8
+pub const RECOIL_PX: f32 = 2.4
+pub const RETRY_S: f32 = 0.9
+/// How long a radio call stays up.
+pub const CALL_S: f32 = 7.5
+
+// Pace
+/// Exactly one device pixel a step, which is as smooth as a scroll can be.
+pub const SCROLL_PX_S: f32 = 30.0
+/// How much of that is left while a boss is there, by world. Those on foot walk at this pace.
+pub const BOSS_SCROLL: [f32; 6] = [1.0, 0.7, 0.6, 0.6, 0.6, 1.0]
+/// How far a boss stands above the street, as a share of its distance from the middle of the screen: the same
+/// lean that buildings have.
+pub const BOSS_RISE: f32 = 0.13
+pub const STAGE_S: f32 = 56.0
+/// The victory lap between worlds, then the dive.
+pub const LAP_S: f32 = 10.0
+pub const DIVE_S: f32 = 5.0
+pub const DESCENT_S: f32 = LAP_S + DIVE_S
+/// The lap cannot be skipped before this, so a held trigger does not swallow it.
+pub const LAP_SKIP_S: f32 = 2.5
+
+// Bombs. They hurt foes far more than you.
+pub const BOMB_FALL_S: f32 = 1.7
+pub const BOMB_R_PX: f32 = 40.0
+pub const BOMB_HURT: f32 = 24.0
+pub const BOMB_DAMAGE: f32 = 190.0
+pub const BOMB_GAP_S: f32 = 9.0
+/// No two bombs fall closer together than this, whoever drops them. A bomb should be an event.
+pub const BOMB_REST_S: f32 = 3.5
+
+// Thieves
+pub const ZOMBIE_SMELL_PX: f32 = 150.0
+pub const ZOMBIE_THEFT: f32 = 12.0
+pub const MOSQUITO_THEFT: f32 = 25.0
+
+/// Each feel effect behind its own switch, so you can compare with and without it while playing.
+@derive(Copy)
+pub struct FeelSwitches {
+    /// Volumes in steps from 0 to 10. Music and effects are as they were mixed at 8.
+    pub overall: u32 = 10
+    pub music: u32 = 8
+    pub effects: u32 = 8
+    /// Which sounds play: SOUNDS_ORIGINAL, SOUNDS_GENERATED, SOUNDS_RECORDED or SOUNDS_WORLDS.
+    pub sounds: u32 = 3
+    /// Each world has its own acoustics.
+    pub places: bool = true
+    pub shake: bool = true
+    pub flash: bool = true
+    pub hit_stop: bool = true
+    pub crt: bool = true
+    pub gore: bool = true
+    /// Light from shots, blasts and signs falling on the world.
+    pub light: bool = true
+    /// Blood on the glass in front of you.
+    pub glass: bool = true
+    pub mute: bool = false
+    pub slow: bool = false
+}

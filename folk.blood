@@ -1,0 +1,1131 @@
+/// The people below, up to no good. They are modelled and lit by the same baker as every ship, a few times
+/// a second. Each empty lot and landing pad holds a small scene that plays through
+/// once while it scrolls down the screen, and strangers walk the pavements. They follow from the block they
+/// stand on and the time, so nothing has to be remembered about them. They never matter to the fight.
+namespace bloodrun
+
+/// A scene: what happens, where on the screen, how large, how far along it is (0 as it comes into view, 1 as
+/// it leaves) and a number that makes it its own.
+@derive(Copy)
+pub struct Scene { pub kind: u32, pub x: f32, pub y: f32, pub size: f32, pub p: f32, pub id: u32 }
+
+// In the city
+priv const MUGGING: u32 = 0
+priv const BODY_DRAG: u32 = 1
+priv const SURGEON: u32 = 2
+priv const DEAL: u32 = 3
+priv const CULT: u32 = 4
+priv const STALL: u32 = 5
+priv const BARREL: u32 = 6
+priv const BEATING: u32 = 7
+// In the bleed
+priv const FEAST: u32 = 8
+priv const REACHING: u32 = 9
+priv const HARVEST: u32 = 10
+// In hell
+priv const CAULDRON: u32 = 11
+priv const WHEEL: u32 = 12
+priv const SERMON: u32 = 13
+// In the foundry
+priv const ASSEMBLY: u32 = 14
+priv const FEEDING: u32 = 15
+priv const PIT: u32 = 16
+// In the winter
+priv const FROZEN_QUEUE: u32 = 17
+priv const HAZMAT: u32 = 18
+priv const SNOWMAN: u32 = 19
+/// Not people: a blast that has not finished yet. terrain.blood draws it.
+pub const FAR_BLAST: u32 = 99
+pub const SCENE_KINDS: u32 = 36
+// After Hieronymus Bosch, who saw all this coming
+priv const STONE_OF_MADNESS: u32 = 23
+priv const PIG_NUN: u32 = 24
+priv const CAVALCADE: u32 = 25
+priv const EGG: u32 = 26
+priv const MUSSEL: u32 = 27
+priv const STRAWBERRY: u32 = 28
+priv const SHIP_OF_FOOLS: u32 = 29
+priv const FISH: u32 = 30
+priv const HAYWAIN: u32 = 31
+priv const EARS: u32 = 32
+priv const SKATERS: u32 = 33
+priv const TREE_MAN: u32 = 34
+priv const BIRD_PRINCE: u32 = 35
+// In the swamp
+priv const TUG: u32 = 20
+priv const BLOOD_VAN: u32 = 21
+priv const GRAVES: u32 = 22
+
+priv const CITY_SCENES: [u32; 13] = [MUGGING, BODY_DRAG, SURGEON, DEAL, CULT, STALL, BARREL, BEATING, STONE_OF_MADNESS, PIG_NUN, CAVALCADE, STRAWBERRY, EARS]
+priv const ROOF_SCENES: [u32; 7] = [CULT, SURGEON, DEAL, BEATING, PIG_NUN, CAVALCADE, STONE_OF_MADNESS]
+priv const BLEED_SCENES: [u32; 8] = [FEAST, REACHING, HARVEST, REACHING, EGG, MUSSEL, STRAWBERRY, EARS]
+priv const FOUNDRY_SCENES: [u32; 8] = [ASSEMBLY, FEEDING, PIT, ASSEMBLY, HAYWAIN, EARS, PIG_NUN, HAYWAIN]
+priv const SWAMP_SCENES: [u32; 8] = [BLOOD_VAN, GRAVES, TUG, GRAVES, SHIP_OF_FOOLS, FISH, MUSSEL, SHIP_OF_FOOLS]
+priv const WINTER_SCENES: [u32; 9] = [FROZEN_QUEUE, FAR_BLAST, HAZMAT, SNOWMAN, FAR_BLAST, SKATERS, SKATERS, EGG, FISH]
+priv const HELL_SCENES: [u32; 9] = [CAULDRON, WHEEL, SERMON, TREE_MAN, BIRD_PRINCE, EARS, TREE_MAN, BIRD_PRINCE, CAVALCADE]
+
+pub fn scene_for(world: u32, id: u32, on_roof: bool) -> u32 {
+    let pick = (id >> 5).to_u64()
+    match world {
+        0 => if on_roof { ROOF_SCENES[pick % 7] } else { CITY_SCENES[pick % 13] }
+        1 => BLEED_SCENES[pick % 8]
+        2 => SWAMP_SCENES[pick % 8]
+        3 => FOUNDRY_SCENES[pick % 8]
+        4 => WINTER_SCENES[pick % 9]
+        _ => HELL_SCENES[pick % 9]
+    }
+}
+
+/// The lamp, fire or candles a scene plays by.
+pub fn Scene.light(s: Scene, time: f32) -> Option<Light> {
+    let waver = 0.8 + 0.2 * smooth_noise(time * 5.0, (s.id % 97).to_f32(), 211)
+    let (color, r, power): (u32, f32, f32) = match s.kind {
+        0 => (0xFFFFC070, 34.0, 0.9)
+        2 => (0xFFB0F0E0, 38.0, 1.0)
+        3 => (0xFFFF3050, 24.0, 0.9)
+        4 => (0xFFFF9030, 36.0, 1.3)
+        5 => (0xFFFF70A0, 36.0, 1.3)
+        6 => (0xFFFF8020, 40.0, 1.6)
+        7 => (0xFF6090FF, 34.0, 1.1)
+        8 | 9 | 10 => (0xFFFF9070, 32.0, 0.8)
+        11 => (0xFF90E040, 34.0, 1.1)
+        12 | 13 => (0xFFFF7020, 38.0, 1.0)
+        14 => (0xFFA0C0FF, 40.0, 0.7)
+        15 => (0xFFC040FF, 44.0, 1.8)
+        16 => (0xFFFF50C0, 42.0, 1.3)
+        18 => (0xFFFFC040, 36.0, 1.1)
+        19 => (0xFF80C8FF, 34.0, 1.0)
+        20 | 22 => (0xFF50C0B0, 32.0, 0.9)
+        21 => (0xFFFF4060, 40.0, 1.4)
+        99 => (0xFFFF7020, 52.0, 2.2)
+        23 | 24 => (0xFFFFD090, 36.0, 1.2)
+        25 | 28 => (0xFF90D0FF, 38.0, 1.1)
+        26 | 27 => (0xFFFFB0A0, 36.0, 1.1)
+        29 | 30 => (0xFFFFC070, 38.0, 1.1)
+        31 => (0xFFFFC860, 42.0, 1.2)
+        32 | 33 => (0xFFC0D8FF, 38.0, 1.1)
+        34 | 35 => (0xFFFF8030, 44.0, 1.4)
+        _ => return .None
+    }
+    .Some(Light { x: s.x, y: s.y, r: r * s.size, color, power: power * waver * 0.6 })
+}
+
+/// Where a group of shapes stands in a bake: its middle and scale, in world units, and whether blood may show.
+priv struct Stage { x: f32, y: f32, k: f32, gore: bool }
+
+priv fn Stage.dot(s: Stage, mut b: Bake, x: f32, y: f32, r: f32, color: u32) {
+    b.dab((s.x + x * s.k) * RES_F, (s.y + y * s.k) * RES_F, r * s.k * RES_F, r * s.k * RES_F * 0.72, color)
+}
+
+/// Something with no height: a pool, a hole, a painted line's end.
+priv fn Stage.flat(s: Stage, mut b: Bake, x: f32, y: f32, r: f32, color: u32) {
+    b.dab((s.x + x * s.k) * RES_F, (s.y + y * s.k) * RES_F, r * s.k * RES_F, 0.7, color)
+}
+
+priv fn Stage.line(s: Stage, mut b: Bake, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, color: u32) {
+    b.rod((s.x + x0 * s.k) * RES_F, (s.y + y0 * s.k) * RES_F, (s.x + x1 * s.k) * RES_F, (s.y + y1 * s.k) * RES_F, r * s.k * RES_F, color)
+}
+
+priv fn Stage.box(s: Stage, mut b: Bake, x: f32, y: f32, w: f32, h: f32, color: u32) {
+    b.block((s.x + x * s.k) * RES_F, (s.y + y * s.k) * RES_F, w * s.k * RES_F, h * s.k * RES_F, std.f32.min(w, h) * s.k * 0.7, color)
+}
+
+/// A pool that has grown to radius `r`.
+priv fn Stage.pool(s: Stage, mut b: Bake, x: f32, y: f32, r: f32) {
+    if !s.gore || r <= 0.0 { return }
+    s.flat(mut b, x, y, r, 0xFF5A0610)
+    s.flat(mut b, x + r * 0.5, y + r * 0.35, r * 0.7, 0xFF5A0610)
+    s.flat(mut b, x, y, r * 0.72, 0xFF8E0A16)
+}
+
+/// Someone on their feet, seen from above, facing `a`. `stride` swings the legs, 0 stands still.
+priv fn Stage.person(s: Stage, mut b: Bake, x: f32, y: f32, a: f32, stride: f32, coat: u32, head: u32) {
+    let (fy, fx) = std.f32.sin_cos(a)
+    let swing = std.f32.sin(stride) * 1.9
+    // Boots, the skirt of the coat, arms, shoulders, a collar, then the head with its hair or hood
+    for side in 0..2u32 {
+        let d: f32 = if side == 0 { 1.0 } else { -1.0 }
+        s.dot(mut b, x - fy * d * 1.0 + fx * swing * d, y + fx * d * 1.0 + fy * swing * d, 1.05, 0xFF22222C)
+    }
+    s.dot(mut b, x - fx * 0.5, y - fy * 0.5, 2.3, scale_rgb(coat, 200) | 0xFF000000)
+    for side in 0..2u32 {
+        let d: f32 = if side == 0 { 1.0 } else { -1.0 }
+        s.line(mut b, x - fy * d * 1.9, y + fx * d * 1.9, x - fy * d * 2.3 - fx * swing * d * 0.8, y + fx * d * 2.3 - fy * swing * d * 0.8, 0.85, coat)
+    }
+    s.line(mut b, x - fy * 1.7, y + fx * 1.7, x + fy * 1.7, y - fx * 1.7, 1.35, coat)
+    s.dot(mut b, x + fx * 0.3, y + fy * 0.3, 1.7, if head == SKIN { 0xFF241C20 } else { head })
+    if head == SKIN {
+        s.dot(mut b, x + fx * 1.1, y + fy * 1.1, 1.35, 0xFFE0B090)
+        s.dot(mut b, x - fx * 0.3, y - fy * 0.3, 1.3, HAIR[((coat >> 4) % 4).to_u64()])
+    }
+}
+
+priv const HAIR: [u32; 4] = [0xFF2A2028, 0xFF6A4A30, 0xFFB03070, 0xFF9A9088]
+
+/// An arm from someone at (x, y) out to (tx, ty).
+priv fn Stage.arm(s: Stage, mut b: Bake, x: f32, y: f32, tx: f32, ty: f32, coat: u32) {
+    s.line(mut b, x, y, tx, ty, 0.8, coat)
+    s.dot(mut b, tx, ty, 0.95, SKIN)
+}
+
+/// Someone who will not get up.
+priv fn Stage.body(s: Stage, mut b: Bake, x: f32, y: f32, a: f32, coat: u32) {
+    let (fy, fx) = std.f32.sin_cos(a)
+    s.line(mut b, x - fx * 2.0, y - fy * 2.0, x - fx * 5.6 - fy * 1.6, y - fy * 5.6 + fx * 1.6, 0.95, 0xFF30303E)
+    s.line(mut b, x - fx * 2.0, y - fy * 2.0, x - fx * 5.8 + fy * 0.9, y - fy * 5.8 - fx * 0.9, 0.95, 0xFF30303E)
+    s.line(mut b, x + fx * 1.0, y + fy * 1.0, x + fx * 1.6 - fy * 4.2, y + fy * 1.6 + fx * 4.2, 0.8, coat)
+    s.line(mut b, x + fx * 1.0, y + fy * 1.0, x - fx * 1.4 + fy * 3.8, y - fy * 1.4 - fx * 3.8, 0.8, coat)
+    s.dot(mut b, x + fx * 1.6 - fy * 4.4, y + fy * 1.6 + fx * 4.4, 0.8, SKIN)
+    s.line(mut b, x - fx * 2.2, y - fy * 2.2, x + fx * 1.8, y + fy * 1.8, 1.75, coat)
+    s.dot(mut b, x + fx * 4.0, y + fy * 4.0, 1.5, SKIN)
+    s.dot(mut b, x + fx * 4.6, y + fy * 4.6, 1.2, HAIR[((coat >> 4) % 4).to_u64()])
+}
+
+priv const SKIN: u32 = 0xFFC8967C
+priv const HOOD: u32 = 0xFF4A4460
+priv const COATS: [u32; 6] = [0xFF68708C, 0xFF8A5844, 0xFF587C6A, 0xFF8A466A, 0xFF9A8A5C, 0xFF54609A]
+
+/// One of the foundry's soldiers: plate, a spike, and a lit slit to see through.
+priv fn Stage.soldier(s: Stage, mut b: Bake, x: f32, y: f32, a: f32, stride: f32) {
+    s.person(mut b, x, y, a, stride, 0xFF5E5A70, 0xFF38343F)
+    let (fy, fx) = std.f32.sin_cos(a)
+    s.line(mut b, x - fy * 0.9 + fx * 1.3, y + fx * 0.9 + fy * 1.3, x + fy * 0.9 + fx * 1.3, y - fx * 0.9 + fy * 1.3, 0.35, 0xFFFF40C0)
+    s.line(mut b, x - fy * 2.4 - fx * 2.6, y + fx * 2.4 - fy * 2.6, x - fy * 2.0 + fx * 3.6, y + fx * 2.0 + fy * 3.6, 0.45, 0xFF9A98A8)
+}
+
+/// A fighting machine the size of a van. `reach` throws one fist out; without `awake` its lights are off.
+priv fn Stage.machine(s: Stage, mut b: Bake, x: f32, y: f32, a: f32, reach: f32, plate: u32, awake: bool) {
+    let (fy, fx) = std.f32.sin_cos(a)
+    s.line(mut b, x - fx * 1.6, y - fy * 1.6, x + fx * 1.4, y + fy * 1.4, 3.2, plate)
+    for side in 0..2u32 {
+        let d: f32 = if side == 0 { 1.0 } else { -1.0 }
+        let sx = x - fy * d * 4.4
+        let sy = y + fx * d * 4.4
+        let out = 4.6 + reach * d * 2.6
+        s.line(mut b, sx, sy, sx + fx * out, sy + fy * out, 1.4, 0xFF44424E)
+        s.dot(mut b, sx + fx * out, sy + fy * out, 1.9, 0xFF9A98AC)
+        s.dot(mut b, sx, sy, 2.7, plate)
+    }
+    s.dot(mut b, x, y, 1.8, if awake { 0xFFC040F0 } else { 0xFF2A2632 })
+    if awake { s.dot(mut b, x + fx * 3.0, y + fy * 3.0, 0.9, 0xFFFF60D0) }
+}
+
+/// One of the drowned, arms out in front.
+priv fn Stage.zombie(s: Stage, mut b: Bake, x: f32, y: f32, a: f32, stride: f32) {
+    let (fy, fx) = std.f32.sin_cos(a)
+    let sway = std.f32.sin(stride) * 0.5
+    s.person(mut b, x, y, a + sway * 0.4, stride, 0xFF5A6A60, 0xFF94A8A8)
+    for side in 0..2u32 {
+        let d: f32 = if side == 0 { 1.0 } else { -1.0 }
+        s.line(mut b, x - fy * d * 1.7, y + fx * d * 1.7, x - fy * d * 1.3 + fx * (4.4 + sway * d), y + fx * d * 1.3 + fy * (4.4 + sway * d), 0.7, 0xFF94A8A8)
+    }
+    s.dot(mut b, x - fx * 0.4 + fy * 0.5, y - fy * 0.4 - fx * 0.5, 0.8, 0xFF9A1828)
+}
+
+/// A devil with the head of a bird: a long bill, a round eye.
+priv fn Stage.bird(s: Stage, mut b: Bake, x: f32, y: f32, a: f32, stride: f32, coat: u32, head: u32) {
+    let (fy, fx) = std.f32.sin_cos(a)
+    s.person(mut b, x, y, a, stride, coat, head)
+    s.line(mut b, x + fx * 1.0, y + fy * 1.0, x + fx * 4.6, y + fy * 4.6, 0.6, 0xFFD0A040)
+    s.dot(mut b, x + fx * 0.8 - fy * 0.9, y + fy * 0.8 + fx * 0.9, 0.5, 0xFFE8E0C0)
+    s.dot(mut b, x + fx * 0.8 + fy * 0.9, y + fy * 0.8 - fx * 0.9, 0.5, 0xFFE8E0C0)
+}
+
+/// A fish as long as a man or longer, `gape` 0 to 1.
+priv fn Stage.fish(s: Stage, mut b: Bake, x: f32, y: f32, a: f32, long: f32, gape: f32, color: u32) {
+    let (fy, fx) = std.f32.sin_cos(a)
+    let fat = long * 0.2
+    s.line(mut b, x - fx * long * 0.38, y - fy * long * 0.38, x - fx * long * 0.62 - fy * fat, y - fy * long * 0.62 + fx * fat, fat * 0.3, color)
+    s.line(mut b, x - fx * long * 0.38, y - fy * long * 0.38, x - fx * long * 0.62 + fy * fat, y - fy * long * 0.62 - fx * fat, fat * 0.3, color)
+    s.line(mut b, x - fx * long * 0.3, y - fy * long * 0.3, x + fx * long * 0.18, y + fy * long * 0.18, fat, color)
+    s.dot(mut b, x + fx * long * 0.2, y + fy * long * 0.2, fat * 1.1, color)
+    s.line(mut b, x - fx * long * 0.25, y - fy * long * 0.25, x + fx * long * 0.1, y + fy * long * 0.1, fat * 0.35, mix_rgb(color, 0xFFFFFFFF, 70))
+    if gape > 0.05 { s.dot(mut b, x + fx * long * 0.36, y + fy * long * 0.36, fat * (0.4 + gape * 0.5), 0xFF4A1018) }
+    for d in [-1.0f32, 1.0] { s.dot(mut b, x + fx * long * 0.24 - fy * d * fat * 0.7, y + fy * long * 0.24 + fx * d * fat * 0.7, fat * 0.28, 0xFFE8E0C0) }
+}
+
+/// A pig, or something that was one.
+priv fn Stage.pig(s: Stage, mut b: Bake, x: f32, y: f32, a: f32, color: u32) {
+    let (fy, fx) = std.f32.sin_cos(a)
+    s.line(mut b, x - fx * 2.0, y - fy * 2.0, x + fx * 1.0, y + fy * 1.0, 2.2, color)
+    s.dot(mut b, x + fx * 3.0, y + fy * 3.0, 1.7, color)
+    s.dot(mut b, x + fx * 4.4, y + fy * 4.4, 0.8, 0xFFD08088)
+    for d in [-1.0f32, 1.0] { s.dot(mut b, x + fx * 2.4 - fy * d * 1.4, y + fy * 2.4 + fx * d * 1.4, 0.6, scale_rgb(color, 190) | 0xFF000000) }
+}
+
+/// A tin funnel, worn as a hat by those who know best.
+priv fn Stage.funnel(s: Stage, mut b: Bake, x: f32, y: f32) {
+    s.dot(mut b, x, y, 2.0, 0xFF98A0AC)
+    s.dot(mut b, x, y, 1.2, 0xFF687080)
+    s.dot(mut b, x, y, 0.6, 0xFFC8D0DC)
+}
+
+/// Someone in a sealed suit, with a lamp for a face.
+priv fn Stage.suit(s: Stage, mut b: Bake, x: f32, y: f32, a: f32, stride: f32) {
+    let (fy, fx) = std.f32.sin_cos(a)
+    s.person(mut b, x, y, a, stride, 0xFFB08A28, 0xFFB08A28)
+    s.dot(mut b, x + fx * 0.9, y + fy * 0.9, 1.1, 0xFF20303A)
+    s.box(mut b, x - fx * 2.6 - 1.2, y - fy * 2.6 - 1.2, 2.4, 2.4, 0xFF6A7078)
+}
+
+// Walkers
+
+pub const WALKER_LOOKS: u32 = 4
+priv const WALKER_DIRS: u32 = 4
+priv const WALKER_STEPS: u32 = 4
+
+/// Where a walker is in `Art.walkers`: `dir` counts quarter turns from facing right.
+pub fn walker_index(world: u32, look: u32, dir: u32, step: u32) -> u64 {
+    (((world * WALKER_LOOKS + look % WALKER_LOOKS) * WALKER_DIRS + dir % WALKER_DIRS) * WALKER_STEPS + step % WALKER_STEPS).to_u64()
+}
+
+pub fn bake_walkers() -> Vec<Sprite> {
+    let out: Vec<Sprite> = []
+    for world in 0..WORLDS {
+        for look in 0..WALKER_LOOKS {
+            for dir in 0..WALKER_DIRS {
+                for step in 0..WALKER_STEPS { out.push(bake_walker(world, look, dir.to_f32() * 1.5708, step.to_f32() * 1.5708)) }
+            }
+        }
+    }
+    out
+}
+
+/// Umbrellas in the rain, then things that shamble, then the drowned, then guards, then the ones who still go to work in the
+/// snow, then a chain of the damned.
+priv fn bake_walker(world: u32, look: u32, a: f32, stride: f32) -> Sprite {
+    let b = Bake.new(26, 26, 300 + world * 7 + look)
+    b.rim = 0x503048
+    let s = Stage { x: 13.0, y: 13.0, k: 1.05, gore: true }
+    let (fy, fx) = std.f32.sin_cos(a)
+    let coat = COATS[(look + world).to_u64() % 6]
+    match world {
+        0 => {
+            s.person(mut b, 0.0, 0.0, a, stride, coat, if look == 1 { 0xFF383048 } else { SKIN })
+            if look != 3 {
+                // A dull umbrella with one bent rib. Never bright: round and bright means a shot
+                let hue: u32 = match look { 0 => 0xFF2A5A68, 1 => 0xFF6A2C4C, _ => 0xFF505468 }
+                s.dot(mut b, fx * 0.4, fy * 0.4, 4.2, hue)
+                for i in 0..4u32 {
+                    let q = i.to_f32() * 0.785 + 0.3
+                    s.line(mut b, fx * 0.4 - std.f32.cos(q) * 3.9, fy * 0.4 - std.f32.sin(q) * 3.9, fx * 0.4 + std.f32.cos(q) * 3.9, fy * 0.4 + std.f32.sin(q) * 3.9, 0.2, scale_rgb(hue, 130) | 0xFF000000)
+                }
+            }
+        }
+        1 => {
+            // One leg does not work any more
+            s.line(mut b, 0.0, 0.0, - fx * 4.0 + fy, - fy * 4.0 - fx, 0.8, 0xFF7A3A40)
+            s.person(mut b, 0.0, 0.0, a + std.f32.sin(stride) * 0.3, stride, 0xFF8A4A50, 0xFFB89080)
+            s.line(mut b, - fy * 1.4, fx * 1.4, fx * 4.4 - fy, fy * 4.4 + fx, 0.7, 0xFFB89080)
+            s.dot(mut b, - fx * 0.6, - fy * 0.6, 0.9, 0xFFA01020)
+        }
+        2 => s.zombie(mut b, 0.0, 0.0, a, stride)
+        3 => s.soldier(mut b, 0.0, 0.0, a, stride)
+        4 => if look % 2 == 0 { s.suit(mut b, 0.0, 0.0, a, stride) } else {
+            s.person(mut b, 0.0, 0.0, a, stride, 0xFF5A6070, 0xFF4A5058)
+            s.dot(mut b, fx * 1.2, fy * 1.2, 0.8, 0xFF9AA8B0)
+            s.dot(mut b, - fx * 1.0, - fy * 1.0, 1.3, 0xFFC0CCD6)
+        }
+        _ => {
+            for i in 1..6u32 { s.dot(mut b, - fx * (2.0 + i.to_f32() * 1.8), - fy * (2.0 + i.to_f32() * 1.8), 0.65, 0xFF9A9088) }
+            s.person(mut b, 0.0, 0.0, a, stride, 0xFF6A5448, 0xFFC09880)
+        }
+    }
+    b.finish(0xFF08060A)
+}
+
+/// Six of the new army on the march, two by two.
+pub fn draw_squad(mut c: Canvas, art: Art, x: f32, y: f32, up: bool, time: f32) {
+    let d: f32 = if up { 1.0 } else { -1.0 }
+    for i in 0..6u32 {
+        let s: view Sprite = art.walkers[walker_index(WORLD_FOUNDRY, 0, if up { 3 } else { 1 }, (time * 4.0).to_u32() + (i % 2) * 2)]
+        let px = x + ((i % 2).to_f32() - 0.5) * 6.8
+        let py = y + d * (i / 2).to_f32() * 7.4
+        c.shadow(s, px + 1.4, py + 2.0, 130)
+        c.blit(s, px, py, 0, 0)
+    }
+    c.glow(x + 4.0, y - d * 3.0, 4.0, 0xFFC040FF, 0.9)
+}
+
+/// How far `p` has come between two moments, 0 to 1.
+priv fn between(p: f32, from: f32, to: f32) -> f32 { std.f32.clamp((p - from) / (to - from), 0.0, 1.0) }
+
+/// The scene as it is right now, as a sprite centred on its middle.
+pub fn bake_scene(scene: Scene, time: f32, gore: bool) -> Sprite {
+    let half = (27.0 * scene.size).to_i32()
+    let b = Bake.new(half * 2, half * 2, 400 + scene.kind)
+    b.rim = if scene.kind >= 11 && scene.kind <= 13 { 0x903808 } else if scene.kind >= 34 { 0x903808 } else if scene.kind >= 23 { 0x583050 } else if scene.kind >= 20 { 0x205C60 } else if scene.kind >= 17 { 0x305C80 } else { 0x601850 }
+    let s = Stage { x: half.to_f32(), y: half.to_f32(), k: scene.size, gore }
+    let p = scene.p
+    let id = scene.id
+    let coat = COATS[(id % 6).to_u64()]
+    let other = COATS[(id / 6 % 6).to_u64()]
+    match scene.kind {
+        0 => {
+            // A lamp, a stroll, a knife. The one who walks away has two wallets
+            s.dot(mut b, -13.0, -9.0, 1.4, 0xFFFFE0A0)
+            let near = between(p, 0.05, 0.38)
+            let fall = p > 0.46
+            let flee = between(p, 0.72, 1.0)
+            if fall {
+                s.pool(mut b, 2.0, 1.0, between(p, 0.46, 0.8) * 6.5)
+                s.body(mut b, 2.0, 0.0, 0.5, coat)
+            } else {
+                s.person(mut b, 2.0, 0.0, 0.2, time * 5.0 * (1.0 - near), coat, SKIN)
+            }
+            let ax = -15.0 + near * 12.0 - flee * 24.0
+            let ay = 5.0 - near * 4.0 + flee * 12.0
+            s.person(mut b, ax, ay, if flee > 0.0 { 2.7 } else { -0.2 }, time * (if flee > 0.0 { 16.0 } else { 6.0 }) * (if near < 1.0 || flee > 0.0 { 1.0 } else { 0.0 }), HOOD, 0xFF201C2C)
+            if near >= 1.0 && flee == 0.0 {
+                let stab = std.f32.max(std.f32.sin(time * 13.0), 0.0) * 2.4
+                s.arm(mut b, ax, ay, ax + 2.4 + stab, ay - 0.6, HOOD)
+                s.line(mut b, ax + 2.8 + stab, ay - 0.7, ax + 4.8 + stab, ay - 1.0, 0.4, 0xFFE8F0FF)
+            }
+        }
+        1 => {
+            // Someone heavy, a long way to the drain
+            s.flat(mut b, 15.0, 8.0, 4.0, 0xFF20242E)
+            s.flat(mut b, 15.0, 8.0, 3.0, 0xFF0A0A10)
+            let go = between(p, 0.08, 0.72)
+            let x = -17.0 + go * 27.0 + std.f32.sin(time * 4.0) * 0.5
+            let y = -7.0 + go * 13.0
+            let gone = between(p, 0.76, 0.9)
+            if gore { s.line(mut b, -21.0, -9.0, x - 6.0, y - 3.0, 1.3, 0xFF5A0810) }
+            if gone < 1.0 {
+                let shrink = Stage { x: s.x + (x - 4.0 + gone * 9.0) * s.k, y: s.y + (y - 1.8 + gone * 4.0) * s.k, k: s.k * (1.0 - gone * 0.7), gore }
+                shrink.body(mut b, 0.0, 0.0, 0.45, coat)
+            }
+            s.person(mut b, x + 3.4, y + 1.4, 3.6, time * 4.0 * (if gone > 0.0 { 0.0 } else { 1.0 }), HOOD, 0xFF201C2C)
+            // The lid, and a look round
+            if gone >= 1.0 { s.dot(mut b, 15.0, 8.0, 3.4, 0xFF4A505E) }
+        }
+        2 => {
+            // The surgeon does not take insurance
+            s.box(mut b, -8.0, -4.0, 16.0, 8.0, 0xFF101820)
+            s.box(mut b, -7.0, -3.4, 14.0, 6.4, 0xFF40565A)
+            s.pool(mut b, 0.5, 0.6, 1.4 + p * 2.6)
+            s.body(mut b, 1.0, 0.0, 3.14, 0xFF86685C)
+            if gore { s.dot(mut b, 0.6, 0.2, 1.1, 0xFFE02838) }
+            let saw = std.f32.sin(time * 15.0) * 1.5
+            s.person(mut b, 1.0, -7.0, 1.57, 0.0, 0xFF566C68, 0xFF90B8B0)
+            s.arm(mut b, 0.0, -5.6, 0.6 + saw * 0.4, -1.4 + saw * 0.4, 0xFF566C68)
+            s.line(mut b, 0.6, -1.6 + saw * 0.5, 2.6, 0.6 + saw * 0.5, 0.4, 0xFFFFFFFF)
+            // A bucket for the profit, and the next in line
+            s.dot(mut b, 11.0, -3.0, 2.2, 0xFF5A6070)
+            s.dot(mut b, 11.0, -3.0, 1.6, if gore { 0xFFA01828 } else { 0xFF202430 })
+            for q in 0..3u32 { s.person(mut b, -13.0 - q.to_f32() * 1.5, -4.0 + q.to_f32() * 6.0 - p * 3.0, 0.1, 0.0, COATS[((id + q) % 6).to_u64()], SKIN) }
+        }
+        3 => {
+            // Two cars, two men, one warm suitcase
+            s.box(mut b, -21.0, -6.0, 7.0, 13.0, 0xFF1C2230)
+            s.box(mut b, -20.0, -2.0, 5.0, 4.0, 0xFF50688A)
+            s.box(mut b, 14.0, -7.0, 7.0, 13.0, 0xFF301820)
+            s.box(mut b, 15.0, -3.0, 5.0, 4.0, 0xFF8A4860)
+            let meet = between(p, 0.05, 0.35)
+            let part = between(p, 0.7, 1.0)
+            let d = 12.0 - meet * 8.6 + part * 8.0
+            s.person(mut b, - d, 0.0, if part > 0.0 { 3.14 } else { 0.0 }, time * 6.0 * (if meet < 1.0 || part > 0.0 { 1.0 } else { 0.0 }), HOOD, 0xFF201C2C)
+            s.person(mut b, d, 0.0, if part > 0.0 { 0.0 } else { 3.14 }, time * 6.0 * (if meet < 1.0 || part > 0.0 { 1.0 } else { 0.0 }), coat, SKIN)
+            let hand = - d + 2.6 + between(p, 0.45, 0.6) * (d * 2.0 - 5.2)
+            s.box(mut b, hand - 1.6, 1.0, 3.4, 2.4, 0xFF9A8050)
+            if p > 0.38 && p < 0.7 { s.box(mut b, hand - 1.0, 1.4, 2.2, 1.4, 0xFFFF3050) }
+        }
+        4 => {
+            // They have been waiting for something to fly over
+            for i in 0..5u32 {
+                let a = i.to_f32() * 1.2566 - 1.5708
+                s.line(mut b, std.f32.cos(a) * 11.0, std.f32.sin(a) * 11.0, std.f32.cos(a + 2.5133) * 11.0, std.f32.sin(a + 2.5133) * 11.0, 0.5, if gore { 0xFFA01020 } else { 0xFFB0A060 })
+            }
+            let offered = p > 0.55
+            if offered { s.pool(mut b, 0.0, 2.0, between(p, 0.55, 0.9) * 5.0) }
+            s.body(mut b, 0.0, 0.0, 1.57, 0xFFA09890)
+            for i in 0..7u32 {
+                let a = i.to_f32() * 0.8976 + time * 0.12
+                let bow = std.f32.sin(time * 2.0 + i.to_f32()) * 0.9
+                let x = std.f32.cos(a) * (14.5 - bow)
+                let y = std.f32.sin(a) * (14.5 - bow)
+                s.person(mut b, x, y, a + 3.1416, 0.0, 0xFF6A1420, 0xFF1A0408)
+                // Arms go up when it is time
+                if offered { s.arm(mut b, x, y, x * 0.8, y * 0.8, 0xFF6A1420) }
+                s.dot(mut b, std.f32.cos(a + 0.45) * 12.0, std.f32.sin(a + 0.45) * 12.0, 0.8, 0xFFFFE090)
+            }
+        }
+        5 => {
+            // Fresh today. Do not ask what
+            s.box(mut b, -10.0, -5.0, 20.0, 7.0, 0xFF581830)
+            for i in 0..5i32 { s.box(mut b, -10.0 + i.to_f32() * 4.0, -5.0, 2.0, 7.0, 0xFFC04868) }
+            for i in 0..4u32 {
+                let x = -7.5 + i.to_f32() * 5.0
+                let hang = std.f32.sin(time * 1.5 + i.to_f32()) * 0.5
+                if gore { s.line(mut b, x, 2.5, x + hang, 6.0, 0.8, if i % 2 == 0 { 0xFFC07868 } else { 0xFF9A2030 }) }
+                if gore && i % 2 == 0 { s.dot(mut b, x + hang, 6.6, 1.0, SKIN) }
+            }
+            s.person(mut b, 0.0, -8.0, 1.57, 0.0, 0xFFA8A090, SKIN)
+            let chop = std.f32.max(std.f32.sin(time * 7.0), 0.0) * 2.0
+            s.line(mut b, 2.0, -6.0 + chop, 4.4, -5.0 + chop, 0.6, 0xFFF0F4FF)
+            for q in 0..3u32 { s.person(mut b, -8.0 + q.to_f32() * 7.0, 12.0 + (q % 2).to_f32() * 1.5, -1.57, 0.0, COATS[((id + q * 2) % 6).to_u64()], SKIN) }
+            // Steam
+            for q in 0..5i32 {
+                let up = std.f32.fract(time * 0.5 + q.to_f32() * 0.2)
+                s.dot(mut b, -4.0 + q.to_f32() * 2.0 + up * 3.0, -11.0 - up * 8.0, 0.8 + std.f32.sin(up * 3.1416) * 1.4, 0xFF9A929E)
+            }
+        }
+        6 => {
+            // A fire in a drum. One of them is not warming his hands: he is what burns
+            s.dot(mut b, 0.0, 0.0, 3.6, 0xFF3A2A24)
+            s.dot(mut b, 0.0, 0.0, 2.8, 0xFFFF8020)
+            s.dot(mut b, std.f32.sin(time * 9.0) * 0.8, std.f32.cos(time * 7.0) * 0.8, 1.7, 0xFFFFE890)
+            for i in 0..4u32 {
+                let a = i.to_f32() * 1.45 + 0.4
+                let r = 9.0 + std.f32.sin(time * 1.2 + i.to_f32() * 2.0) * 0.6
+                s.person(mut b, std.f32.cos(a) * r, std.f32.sin(a) * r, a + 3.1416, 0.0, COATS[((id + i) % 6).to_u64()], SKIN)
+                s.arm(mut b, std.f32.cos(a) * r, std.f32.sin(a) * r, std.f32.cos(a + 0.12) * 5.2, std.f32.sin(a + 0.12) * 5.2, COATS[((id + i) % 6).to_u64()])
+            }
+            if gore { s.line(mut b, 1.6, -1.0, 6.0, -5.6, 0.8, 0xFF7A3828) }
+            if gore { s.dot(mut b, 6.6, -6.2, 1.0, 0xFF8A4838) }
+        }
+        7 => {
+            // The law, applied
+            s.pool(mut b, 1.0, 1.0, p * 5.0)
+            s.body(mut b, 0.0, 0.0, 2.3 + std.f32.sin(time * 8.0) * 0.06, coat)
+            for i in 0..3u32 {
+                let a = i.to_f32() * 2.1 + 0.5
+                let x = std.f32.cos(a) * 7.5
+                let y = std.f32.sin(a) * 7.5
+                let swing = std.f32.max(std.f32.sin(time * 9.0 + i.to_f32() * 2.1), 0.0)
+                s.person(mut b, x, y, a + 3.1416, 0.0, 0xFF24345A, 0xFF90A8D0)
+                let tx = x * (0.62 - swing * 0.3) + 1.6
+                let ty = y * (0.62 - swing * 0.3)
+                s.line(mut b, x, y, tx, ty, 0.75, 0xFF24345A)
+                s.line(mut b, tx, ty, tx - x * 0.22, ty - y * 0.22, 0.45, 0xFFE0E8F8)
+            }
+            s.box(mut b, 13.0, -8.0, 7.0, 14.0, 0xFF20283C)
+            let turn = std.f32.sin(time * 5.0) > 0.0
+            s.box(mut b, 13.6, -1.6, 2.6, 1.6, if turn { 0xFFFF2030 } else { 0xFF501018 })
+            s.box(mut b, 16.6, -1.6, 2.6, 1.6, if turn { 0xFF102050 } else { 0xFF3060FF })
+        }
+        8 => {
+            // Neighbours at dinner
+            s.pool(mut b, 0.0, 0.0, 6.0)
+            s.body(mut b, 0.0, 0.0, 0.8, coat)
+            for i in 0..4u32 {
+                let a = i.to_f32() * 1.571 + 0.6
+                let r = 5.4 - std.f32.max(std.f32.sin(time * 6.0 + i.to_f32() * 1.7), 0.0) * 1.7
+                let x = std.f32.cos(a) * r
+                let y = std.f32.sin(a) * r
+                s.person(mut b, x, y, a + 3.1416, 0.0, 0xFF6A5048, 0xFFB8A888)
+                if gore { s.dot(mut b, x * 0.76, y * 0.76, 0.6, 0xFFE02030) }
+            }
+            if gore { s.line(mut b, 1.0, 0.0, 9.0 + p * 6.0, 7.0 + std.f32.sin(time * 5.0), 0.6, 0xFFC04858) }
+        }
+        9 => {
+            // The street has them to the waist. They can see you
+            for i in 0..5i32 {
+                let x = -13.0 + (i % 3).to_f32() * 13.0 + (i / 3).to_f32() * 6.0 + (hash_unit(i, 1, id) - 0.5) * 6.0
+                let y = -6.0 + (i / 3).to_f32() * 14.0 + (hash_unit(i, 2, id) - 0.5) * 7.0
+                let t = time * (1.6 + hash_unit(i, 3, id)) + i.to_f32()
+                s.flat(mut b, x, y, 3.8, 0xFF3A0810)
+                s.flat(mut b, x, y, 2.9, 0xFF8A3440)
+                s.line(mut b, x - 1.4, y, x - 3.0 + std.f32.sin(t) * 1.8, y - 5.6 + std.f32.cos(t) * 0.9, 0.75, 0xFF9A5A50)
+                s.line(mut b, x + 1.4, y, x + 3.0 + std.f32.cos(t * 1.2) * 1.8, y - 5.4 + std.f32.sin(t) * 0.9, 0.75, 0xFF9A5A50)
+                s.dot(mut b, x, y - 0.4, 1.6, 0xFFA87868)
+                s.dot(mut b, x, y - 0.9, 0.65, 0xFF180408)
+            }
+        }
+        10 => {
+            // They pick them when they are ripe
+            for i in 0..6i32 {
+                let x = -13.0 + (i % 3).to_f32() * 9.0
+                let y = -5.0 + (i / 3).to_f32() * 11.0
+                let swell = 2.6 + std.f32.sin(time * 2.0 + i.to_f32()) * 0.4
+                let picked = p > 0.2 + i.to_f32() * 0.12
+                s.dot(mut b, x, y, swell + 0.7, 0xFF2A060C)
+                s.dot(mut b, x, y, swell, if picked { 0xFF4A1018 } else { 0xFFA04858 })
+                // Something curled up inside
+                if !picked { s.line(mut b, x - 1.0, y + 0.8, x + 0.9, y - 0.9, 0.7, 0xFF3A0C18) }
+            }
+            let at = std.f32.clamp((p - 0.14) / 0.12, 0.0, 5.0)
+            let hx = -13.0 + std.f32.rem_euclid(at, 3.0) * 9.0
+            let hy = if at < 3.0 { -9.0 } else { 2.0 }
+            s.person(mut b, hx, hy, 1.57, time * 5.0, 0xFFB8C8C0, 0xFF30383C)
+            s.arm(mut b, hx, hy, hx + 0.5, hy + 3.2, 0xFFB8C8C0)
+            s.box(mut b, hx - 5.0, hy - 1.5, 3.0, 3.0, 0xFF7A8890)
+        }
+        11 => {
+            // Soup
+            s.dot(mut b, 0.0, 0.0, 8.0, 0xFF14100E)
+            s.flat(mut b, 0.0, 0.0, 6.6, 0xFF4A7A20)
+            for i in 0..4u32 {
+                let a = time * 0.8 + i.to_f32() * 1.571
+                let r = 3.4 + (i % 2).to_f32()
+                s.dot(mut b, std.f32.cos(a) * r, std.f32.sin(a) * r, 1.3, SKIN)
+                s.line(mut b, std.f32.cos(a) * r, std.f32.sin(a) * r, std.f32.cos(a) * (r + 3.0), std.f32.sin(a) * (r + 3.0) - 1.0, 0.6, SKIN)
+            }
+            for i in 0..2u32 {
+                let a = time * 0.8 + i.to_f32() * 3.1416
+                let x = std.f32.cos(a) * 12.0
+                let y = std.f32.sin(a) * 12.0
+                s.person(mut b, x, y, a + 1.57, time * 5.0, 0xFFA82018, 0xFFD04828)
+                s.line(mut b, x, y, x * 0.4, y * 0.4, 0.55, 0xFF6A5A48)
+                s.dot(mut b, x + 1.4, y - 1.6, 0.5, 0xFFE8D8B0)
+                s.dot(mut b, x - 1.4, y - 1.6, 0.5, 0xFFE8D8B0)
+            }
+        }
+        12 => {
+            // Round and round
+            for i in 0..5u32 {
+                let a = i.to_f32() * 1.2566 + time * 0.7
+                s.line(mut b, 0.0, 0.0, std.f32.cos(a) * 11.0, std.f32.sin(a) * 11.0, 0.8, 0xFF5A4030)
+                let spoke = Stage { x: s.x + std.f32.cos(a) * 9.0 * s.k, y: s.y + std.f32.sin(a) * 9.0 * s.k, k: s.k * 0.72, gore }
+                spoke.body(mut b, 0.0, 0.0, a, 0xFFC09080)
+                if gore {
+                    let drip = std.f32.fract(time * 1.3 + i.to_f32() * 0.37)
+                    s.dot(mut b, std.f32.cos(a) * (12.0 + drip * 5.0), std.f32.sin(a) * (12.0 + drip * 5.0), 0.8 * (1.0 - drip * 0.5), 0xFFA01020)
+                }
+            }
+            s.dot(mut b, 0.0, 0.0, 2.4, 0xFF8A6A40)
+            s.person(mut b, 17.0, 3.0, 3.0, 0.0, 0xFFA82018, 0xFFD04828)
+            s.arm(mut b, 17.0, 3.0, 13.0, 1.0 + std.f32.sin(time * 4.0) * 1.6, 0xFFA82018)
+        }
+        14 => {
+            // Day shift. The machine has no head yet; the row of volunteers is for that
+            s.machine(mut b, 0.0, 0.0, 1.571, 0.0, 0xFF565064, false)
+            for i in 0..4u32 {
+                let d: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+                let x = d * 12.0
+                let y = -6.0 + (i / 2).to_f32() * 11.0
+                s.person(mut b, x, y, if d > 0.0 { 3.14 } else { 0.0 }, 0.0, 0xFF6A5A48, 0xFF2A2430)
+                s.arm(mut b, x, y, d * 7.4, y * 0.8, 0xFF6A5A48)
+                // Welding, now and then
+                if hash_unit((time * 9.0).to_i32(), i.to_i32(), id) > 0.45 {
+                    s.dot(mut b, d * 6.6, y * 0.8, 1.1, 0xFFE8F4FF)
+                }
+            }
+            for q in 0..4u32 { s.person(mut b, -17.0, -12.0 + q.to_f32() * 6.5 - p * 5.0, -1.571, time * 2.0, COATS[((id + q) % 6).to_u64()], SKIN) }
+            let boss_step = std.f32.sin(time * 1.1) * 6.0
+            s.person(mut b, 17.0, boss_step, 3.14, time * 4.0, 0xFF8A2030, 0xFF201018)
+            s.line(mut b, 17.0, boss_step, 13.0 + std.f32.sin(time * 6.0) * 2.0, boss_step - 5.0, 0.4, 0xFFC09060)
+        }
+        15 => {
+            // The furnace is hungry, and coal is dear
+            s.box(mut b, -9.0, -14.0, 18.0, 10.0, 0xFF1A1620)
+            s.box(mut b, -7.0, -8.0, 14.0, 4.0, 0xFF7018B0)
+            s.box(mut b, -6.0, -7.0, 12.0, 2.6, 0xFFE070FF)
+            for i in 0..4i32 { s.box(mut b, -6.0 + i.to_f32() * 3.6, -9.0, 1.4, 3.0 + std.f32.sin(time * 1.4) * 0.8, 0xFF100C16) }
+            for q in 0..5u32 {
+                let go = std.f32.fract(p * 2.6 + q.to_f32() * 0.2)
+                let shrink = Stage { x: s.x, y: s.y + (15.0 - go * 21.0) * s.k, k: s.k * (if go > 0.92 { 0.5 } else { 1.0 }), gore }
+                shrink.person(mut b, 0.0, 0.0, -1.571, time * 3.0, COATS[((id + q) % 6).to_u64()], SKIN)
+            }
+            for side in 0..2u32 {
+                let d: f32 = if side == 0 { -1.0 } else { 1.0 }
+                s.soldier(mut b, d * 7.0, 2.0, if d < 0.0 { 0.0 } else { 3.14 }, 0.0)
+                s.line(mut b, d * 7.0, 2.0, d * 3.4, 3.0 + std.f32.sin(time * 5.0 + d) * 1.2, 0.5, 0xFFB0B0C8)
+            }
+        }
+        16 => {
+            // Quality control: two go in, the crowd has money on it
+            s.flat(mut b, 0.0, 0.0, 14.0, 0xFF3A3448)
+            s.flat(mut b, 0.0, 0.0, 13.0, 0xFF1C1826)
+            let lunge = std.f32.sin(time * 3.2)
+            let won = p > 0.72
+            let turn = time * 0.5
+            let ax = std.f32.cos(turn) * (6.0 - lunge * 1.6)
+            let ay = std.f32.sin(turn) * (6.0 - lunge * 1.6)
+            if !won {
+                s.machine(mut b, ax, ay, turn + 3.1416, lunge, 0xFF7A4A58, true)
+                s.machine(mut b, - ax, - ay, turn, - lunge, 0xFF4A5A7A, true)
+                if lunge > 0.7 { s.dot(mut b, 0.0, 0.0, 1.6, 0xFFFFE8A0) }
+            } else {
+                s.pool(mut b, 3.0, 2.0, between(p, 0.72, 0.95) * 6.0)
+                s.machine(mut b, 3.0, 2.0, 0.6, 0.0, 0xFF33303C, false)
+                s.machine(mut b, -4.0, -3.0, 0.7 + std.f32.sin(time * 4.0) * 0.2, 0.0, 0xFF7A4A58, true)
+            }
+            for i in 0..12u32 {
+                let a = i.to_f32() * 0.5236
+                let jump = std.f32.max(std.f32.sin(time * 5.0 + i.to_f32() * 1.9), 0.0) * (if won { 1.6 } else { 0.8 })
+                let x = std.f32.cos(a) * (17.0 - jump)
+                let y = std.f32.sin(a) * (17.0 - jump)
+                s.person(mut b, x, y, a + 3.1416, 0.0, COATS[((id + i) % 6).to_u64()], if i % 3 == 0 { 0xFF201C2C } else { SKIN })
+            }
+        }
+        17 => {
+            // A queue for bread. It has been a very long time
+            s.box(mut b, -14.0, -12.0, 11.0, 7.0, 0xFF5A6472)
+            s.box(mut b, -13.0, -6.6, 9.0, 1.6, 0xFFB0BCC8)
+            for i in 0..7i32 {
+                let x = -7.0 + i.to_f32() * 3.4 + hash_unit(i, 4, id) * 1.4
+                let y = -1.0 + std.f32.sin(i.to_f32() * 0.7) * 3.0 + i.to_f32() * 1.3
+                // One has fallen over, and shattered
+                if i == 4 {
+                    for k in 0..6i32 { s.dot(mut b, x + (hash_unit(k, 5, id) - 0.5) * 7.0, y + (hash_unit(k, 6, id) - 0.5) * 6.0, 0.8 + hash_unit(k, 7, id), if k % 2 == 0 { 0xFF9CC4D8 } else { 0xFF8A3A48 }) }
+                } else {
+                    s.person(mut b, x, y, 3.6, 0.0, 0xFF7E96A8, 0xFF9CB4C4)
+                    s.dot(mut b, x - 0.8, y - 1.2, 1.3, 0xFFD0DCE4)
+                }
+            }
+            // Something small and warm goes through their pockets
+            let hop = std.f32.fract(time * 0.25) * 24.0 - 8.0
+            s.dot(mut b, hop, 7.0 + std.f32.sin(time * 9.0) * 0.6, 1.3, 0xFF5A4038)
+            s.dot(mut b, hop + 1.2, 6.8, 0.7, 0xFF8A6858)
+        }
+        18 => {
+            // Two in suits, a sledge, and what they found
+            let pull = p * 18.0 - 9.0
+            s.line(mut b, -20.0, 6.0, pull - 6.0, 2.0, 0.7, 0xFF58687A)
+            s.box(mut b, pull - 7.0, -3.0, 12.0, 6.6, 0xFF6A4A34)
+            s.body(mut b, pull - 1.0, -1.0, 0.2, 0xFF7E96A8)
+            s.body(mut b, pull - 1.0, 1.6, 3.0, coat)
+            if gore { s.line(mut b, pull - 7.0, 3.0, pull - 13.0, 4.6, 0.8, 0xFF7A1020) }
+            s.line(mut b, pull + 5.0, 0.0, pull + 10.0, -1.0, 0.35, 0xFFA09070)
+            s.suit(mut b, pull + 11.0, -1.2, 0.0, time * 4.0)
+            s.suit(mut b, pull - 11.0, 1.0, 0.0, time * 4.0 + 1.6)
+            // The third reads the meter, and wishes he had not
+            s.suit(mut b, 4.0, 12.0, -1.2, 0.0)
+            s.dot(mut b, 6.0, 9.4, 0.9, if std.f32.sin(time * 5.0) > 0.0 { 0xFFFFC040 } else { 0xFF6A5020 })
+        }
+        19 => {
+            // The children made a snowman. They used what there was
+            s.dot(mut b, 0.0, 3.0, 5.4, 0xFFA8B6C4)
+            s.dot(mut b, 0.0, -2.6, 4.0, 0xFFB4C2CE)
+            s.dot(mut b, 0.0, -7.0, 2.4, 0xFFC8B8A0)
+            s.dot(mut b, -0.9, -6.8, 0.6, 0xFF14080C)
+            s.dot(mut b, 0.9, -6.8, 0.6, 0xFF14080C)
+            s.arm(mut b, -3.6, -2.6, -9.6, -7.0, 0xFF6A5A58)
+            s.arm(mut b, 3.6, -2.6, 9.6, -6.0, 0xFF6A5A58)
+            if gore { for i in 0..4u32 { s.dot(mut b, 0.0, -2.0 + i.to_f32() * 2.4, 0.7, 0xFF8E1020) } }
+            for i in 0..5u32 {
+                let a = time * 0.5 + i.to_f32() * 1.2566
+                let hop = std.f32.max(std.f32.sin(time * 6.0 + i.to_f32() * 2.0), 0.0) * 1.2
+                let kid = Stage { x: s.x + std.f32.cos(a) * 14.0 * s.k, y: s.y + (std.f32.sin(a) * 14.0 - hop) * s.k, k: s.k * 0.72, gore }
+                kid.person(mut b, 0.0, 0.0, a + 1.571, time * 6.0 + i.to_f32(), COATS[((id + i) % 6).to_u64()], if i == 0 { 0xFF30383E } else { SKIN })
+            }
+        }
+        20 => {
+            // Two families, one dinner
+            let pull = std.f32.sin(time * 2.4) * 2.0
+            s.pool(mut b, 0.0, 2.0, 2.0 + p * 6.0)
+            s.body(mut b, pull, 0.0, 0.0, coat)
+            for i in 0..6u32 {
+                let d: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+                let row = (i / 2).to_f32()
+                s.zombie(mut b, pull + d * (10.0 + row * 3.6), (row - 1.0) * 4.6, if d > 0.0 { 3.14 } else { 0.0 }, time * 3.0 + i.to_f32())
+            }
+            if gore && p > 0.6 { s.line(mut b, pull - 5.0, 0.0, pull - 9.0, 3.0, 0.7, 0xFFB02838) }
+        }
+        21 => {
+            // GIVE BLOOD, it says on the van. They have come to collect
+            let rock = std.f32.sin(time * 7.0) * 0.5
+            s.box(mut b, -11.0 + rock, -13.0, 22.0, 12.0, 0xFFA8A4AA)
+            s.box(mut b, -9.0 + rock, -11.4, 18.0, 8.6, 0xFFC4C0C6)
+            s.box(mut b, -1.6 + rock, -10.6, 3.2, 7.0, 0xFFE02838)
+            s.box(mut b, -3.6 + rock, -8.6, 7.2, 3.2, 0xFFE02838)
+            s.box(mut b, 11.0 + rock, -11.0, 5.0, 8.0, 0xFF485868)
+            for i in 0..9u32 {
+                let q = (i.to_f32() - 4.0) * 3.6
+                let press = std.f32.max(std.f32.sin(time * 3.0 + i.to_f32() * 1.7), 0.0)
+                s.zombie(mut b, q, 5.0 + std.f32.abs(q) * -0.2 - press * 1.6 + (i % 2).to_f32() * 3.4, -1.571, time * 4.0 + i.to_f32())
+            }
+            // The nurse is on the roof
+            s.person(mut b, 3.0 + rock, -8.0, std.f32.sin(time * 1.4) * 3.0, 0.0, 0xFFE0D8DC, SKIN)
+        }
+        22 => {
+            // Visiting hours
+            for i in 0..4u32 {
+                let x = -12.0 + (i % 2).to_f32() * 22.0
+                let y = -9.0 + (i / 2).to_f32() * 16.0
+                let out = between(p, 0.1 + i.to_f32() * 0.16, 0.4 + i.to_f32() * 0.16)
+                s.box(mut b, x - 4.0, y - 5.4, 8.0, 3.0, 0xFF6A6E78)
+                s.flat(mut b, x, y + 2.0, 4.4, 0xFF3A2C20)
+                s.flat(mut b, x, y + 2.0, 3.2, 0xFF120C0A)
+                if out > 0.0 {
+                    let rise = Stage { x: s.x + x * s.k, y: s.y + (y + 2.0 + out * 3.6) * s.k, k: s.k * (0.5 + out * 0.5), gore }
+                    if out > 0.55 { rise.zombie(mut b, 0.0, 0.0, 1.571 + std.f32.sin(time + i.to_f32()) * 0.4, if out < 1.0 { 0.0 } else { time * 3.0 }) }
+                    else {
+                        rise.line(mut b, -1.6, 0.0, -2.6, -3.0 + std.f32.sin(time * 5.0), 0.8, 0xFF94A8A8)
+                        rise.line(mut b, 1.6, 0.0, 2.4, -3.0 + std.f32.cos(time * 5.0), 0.8, 0xFF94A8A8)
+                    }
+                }
+            }
+            // The widow brought flowers
+            s.person(mut b, 1.0, 13.0, -1.571, 0.0, 0xFF2A2430, SKIN)
+            s.dot(mut b, 1.0, 10.4, 1.1, 0xFFD04878)
+        }
+        23 => {
+            // The cure for folly: a doctor in a funnel cuts the stone out. It is a tulip. It always is
+            s.box(mut b, -4.0, -4.0, 8.0, 10.0, 0xFF6A4A34)
+            s.person(mut b, 0.0, 1.0, -1.571, 0.0, 0xFFA86A5A, SKIN)
+            let saw = std.f32.sin(time * 9.0) * 0.8
+            s.person(mut b, 0.0, -8.0, 1.571, 0.0, 0xFF8A5A78, SKIN)
+            s.funnel(mut b, 0.0, -8.6)
+            s.arm(mut b, 1.4, -7.0, 0.6 + saw, -1.6, 0xFF8A5A78)
+            let out = between(p, 0.3, 0.75)
+            if out > 0.0 {
+                s.line(mut b, 0.0, -0.6, 2.0 * out, -0.6 - 5.0 * out, 0.35, 0xFF5A8068)
+                s.dot(mut b, 2.0 * out, -0.6 - 5.0 * out, 0.8 + out * 0.8, 0xFFD85880)
+            }
+            if gore { s.dot(mut b, -0.4, 0.6, 0.5, 0xFFA01424) }
+            // A nun with a book on her head listens. A monk holds the jug
+            s.person(mut b, 10.0, 1.0, 3.1, 0.0, 0xFF30303C, 0xFFB8B4B0)
+            s.box(mut b, 8.6, -0.6, 3.0, 3.2, 0xFFA04030)
+            s.person(mut b, -10.0, 2.0, 0.1, 0.0, 0xFF5A4A3A, SKIN)
+            s.dot(mut b, -7.4, 3.4, 1.4, 0xFFA8A8B0)
+            // Those already cured
+            for i in 0..3u32 {
+                let a = time * 0.7 + i.to_f32() * 2.1
+                s.person(mut b, std.f32.cos(a) * 17.0, 4.0 + std.f32.sin(a) * 12.0, a + 1.571, time * 4.0, COATS[((id + i) % 6).to_u64()], SKIN)
+                s.dot(mut b, std.f32.cos(a) * 17.0, 4.0 + std.f32.sin(a) * 12.0, 1.0, 0xFFD85880)
+            }
+        }
+        24 => {
+            // A sow in a nun's veil has a contract, and all night
+            s.box(mut b, -5.0, -3.0, 10.0, 7.0, 0xFF5A3A2A)
+            s.box(mut b, -2.6, -1.6, 5.2, 4.0, 0xFFD8CCA8)
+            for i in 0..3i32 { s.line(mut b, -1.8, -0.6 + i.to_f32(), 1.8 - i.to_f32() * 0.5, -0.6 + i.to_f32(), 0.18, 0xFF40302A) }
+            let lean = std.f32.max(std.f32.sin(time * 1.3), 0.0) * 2.6
+            s.person(mut b, -9.0, 0.0, 0.0, 0.0, coat, SKIN)
+            s.pig(mut b, 9.0 - lean, 0.0, 3.1416, 0xFFC89088)
+            s.dot(mut b, 7.4 - lean, 0.0, 2.2, 0xFF26242E)
+            s.line(mut b, 7.4 - lean, -1.9, 7.4 - lean, 1.9, 0.45, 0xFFD8D4D0)
+            let sign = between(p, 0.55, 0.7)
+            s.arm(mut b, -7.6, 1.2, -7.0 + sign * 5.6, 1.4, coat)
+            if sign >= 1.0 && gore { s.dot(mut b, -0.6, 1.8, 0.8, 0xFFA01424) }
+            // Dice, a knife through a hand, and cards all over the floor
+            s.box(mut b, 2.6, -12.0, 9.0, 6.0, 0xFF486050)
+            s.arm(mut b, 14.0, -9.0, 7.6, -9.0, other)
+            s.line(mut b, 7.6, -11.6, 7.6, -8.0, 0.4, 0xFFE0E8F0)
+            s.person(mut b, 15.0, -9.0, 3.14, 0.0, other, SKIN)
+            for i in 0..2i32 { s.box(mut b, 4.0 + i.to_f32() * 1.8, -10.6 + hash_unit((time * 3.0).to_i32(), i, id) * 2.0, 1.0, 1.0, 0xFFE8E4D8) }
+            for i in 0..7i32 { s.box(mut b, -16.0 + hash_unit(i, 1, id) * 32.0, 7.0 + hash_unit(i, 2, id) * 9.0, 1.2, 1.8, if i % 2 == 0 { 0xFFD8D0C0 } else { 0xFFB04050 }) }
+            s.fish(mut b, -12.0, -11.0, 0.6 + std.f32.sin(time) * 0.2, 9.0, 0.3, 0xFF6A8090)
+        }
+        25 => {
+            // Round the pool, on whatever would carry them. Nobody remembers how to stop
+            s.flat(mut b, 0.0, 0.0, 8.0, 0xFF283A4A)
+            s.flat(mut b, 0.0, 0.0, 6.8, 0xFF3A6A88)
+            for i in 0..4u32 { s.person(mut b, std.f32.cos(i.to_f32() * 1.7) * 3.4, std.f32.sin(i.to_f32() * 1.7) * 3.4, i.to_f32() * 2.0 + time * 0.3, 0.0, 0xFFC09080, SKIN) }
+            for i in 0..8u32 {
+                let a = i.to_f32() * 0.7854 + time * 0.42
+                let hop = std.f32.sin(time * 5.0 + i.to_f32() * 1.7) * 0.9
+                let x = std.f32.cos(a) * (15.0 + hop)
+                let y = std.f32.sin(a) * (15.0 + hop)
+                let go = a + 1.571
+                match i % 4 {
+                    0 => s.pig(mut b, x, y, go, 0xFFB88078)
+                    1 => s.fish(mut b, x, y, go, 10.0, 0.4, 0xFF7088A0)
+                    2 => {
+                        // A goldfinch as large as a horse
+                        s.line(mut b, x - std.f32.cos(go) * 2.4, y - std.f32.sin(go) * 2.4, x + std.f32.cos(go) * 1.6, y + std.f32.sin(go) * 1.6, 2.2, 0xFFB08A48)
+                        s.dot(mut b, x + std.f32.cos(go) * 3.4, y + std.f32.sin(go) * 3.4, 1.5, 0xFFC04038)
+                        s.line(mut b, x + std.f32.cos(go) * 4.4, y + std.f32.sin(go) * 4.4, x + std.f32.cos(go) * 6.0, y + std.f32.sin(go) * 6.0, 0.4, 0xFFD8C8A0)
+                    }
+                    _ => {
+                        s.line(mut b, x - std.f32.cos(go) * 3.0, y - std.f32.sin(go) * 3.0, x + std.f32.cos(go) * 3.0, y + std.f32.sin(go) * 3.0, 1.7, 0xFFB8B0A8)
+                        s.dot(mut b, x + std.f32.cos(go) * 4.4, y + std.f32.sin(go) * 4.4, 1.2, 0xFFC8C0B8)
+                        s.line(mut b, x + std.f32.cos(go) * 5.0, y + std.f32.sin(go) * 5.0, x + std.f32.cos(go) * 8.2, y + std.f32.sin(go) * 8.2, 0.35, 0xFFE8E0D0)
+                    }
+                }
+                let rider = Stage { x: s.x + x * s.k, y: s.y + y * s.k, k: s.k * 0.72, gore }
+                rider.person(mut b, 0.0, 0.0, if i % 3 == 0 { go + 3.1416 } else { go }, 0.0, COATS[((id + i) % 6).to_u64()], SKIN)
+            }
+        }
+        26 => {
+            // They are going back in. The egg is cracked, but there is still room
+            s.dot(mut b, 0.0, -3.0, 10.0, 0xFFC8C0B0)
+            s.dot(mut b, 0.0, -6.0, 8.0, 0xFFD4CCBC)
+            s.flat(mut b, 0.6, 1.6, 5.0, 0xFF2A1216)
+            for i in 0..7u32 {
+                let a = i.to_f32() * 0.8976
+                s.line(mut b, 0.6 + std.f32.cos(a) * 5.0, 1.6 + std.f32.sin(a) * 4.6, 0.6 + std.f32.cos(a + 0.4) * 6.6, 1.6 + std.f32.sin(a + 0.4) * 6.0, 0.6, 0xFFE0D8C8)
+            }
+            for i in 0..6u32 {
+                let go = std.f32.fract(p * 1.8 + i.to_f32() / 6.0)
+                let y = 19.0 - go * 17.5
+                let one = Stage { x: s.x + (0.6 + std.f32.sin(i.to_f32() * 2.0 + go * 4.0) * (1.0 - go) * 7.0) * s.k, y: s.y + y * s.k, k: s.k * (1.0 - std.f32.max(go - 0.8, 0.0) * 2.6), gore }
+                one.person(mut b, 0.0, 0.0, -1.571, time * 4.0 + i.to_f32(), 0xFFB88470, SKIN)
+            }
+            // Something looks out through the shell
+            s.dot(mut b, -5.0, -8.0, 1.7, 0xFFE8E4DC)
+            s.dot(mut b, -5.0 + std.f32.sin(time * 0.8) * 0.6, -7.6, 0.8, 0xFF201014)
+            s.line(mut b, 8.0, 8.0, 13.0, -9.0, 0.5, 0xFF7A5A3A)
+            s.line(mut b, 11.0, 9.0, 16.0, -8.0, 0.5, 0xFF7A5A3A)
+            for i in 0..5u32 { s.line(mut b, 8.8 + i.to_f32(), 6.0 - i.to_f32() * 3.2, 11.8 + i.to_f32(), 7.0 - i.to_f32() * 3.2, 0.35, 0xFF8A6A48) }
+        }
+        27 => {
+            // He carries them on his back, shell and all. They have not noticed
+            let x = -17.0 + p * 34.0
+            let bob = std.f32.sin(time * 4.0) * 0.5
+            s.person(mut b, x + 6.0, 5.0 + bob, 0.0, time * 4.0, 0xFF8A6A50, SKIN)
+            s.dot(mut b, x, bob, 7.4, 0xFF2C3450)
+            s.dot(mut b, x, 1.0 + bob, 6.0, 0xFFA8A4C0)
+            s.dot(mut b, x, 1.0 + bob, 4.8, 0xFFC4B8C8)
+            s.body(mut b, x - 1.0, 0.2 + bob, 0.4 + std.f32.sin(time * 2.0) * 0.1, 0xFFC08C78)
+            s.body(mut b, x + 1.0, 2.4 + bob, 3.5, 0xFFB07C70)
+            // The lid opens and shuts, slowly
+            let lid = 0.5 + 0.5 * std.f32.sin(time * 0.9)
+            s.line(mut b, x - 6.0, -3.0 - lid * 3.0 + bob, x + 6.0, -3.0 - lid * 3.0 + bob, 2.6, 0xFF38425E)
+            for i in 0..4i32 { s.dot(mut b, x - 6.0 - i.to_f32() * 4.0, 6.0 + hash_unit(i, 1, id) * 3.0, 0.7, 0xFFD8D4E0) }
+            s.person(mut b, x - 12.0, 9.0, 0.0, time * 4.0, 0xFF6A5A7A, SKIN)
+            s.arm(mut b, x - 11.0, 8.0, x - 7.0, 4.0, 0xFF6A5A7A)
+        }
+        28 => {
+            // A strawberry the size of a house. They have been eating for days
+            let left = 1.0 - p * 0.35
+            s.dot(mut b, 0.0, 0.0, 10.0 * left, 0xFFA82438)
+            s.dot(mut b, 0.0, 3.0, 8.4 * left, 0xFFB42C40)
+            for i in 0..16i32 {
+                let a = i.to_f32() * 2.4
+                let d = std.f32.sqrt((i.to_f32() + 0.5) / 16.0) * 8.4 * left
+                s.dot(mut b, std.f32.cos(a) * d, 1.0 + std.f32.sin(a) * d, 0.5, 0xFFD8B060)
+            }
+            for i in 0..5u32 { s.line(mut b, 0.0, -8.0 * left, std.f32.cos(i.to_f32() * 0.62 + 3.5) * 7.0, -8.0 * left + std.f32.sin(i.to_f32() * 0.62 + 3.5) * 4.0, 1.0, 0xFF3A6058) }
+            for i in 0..9u32 {
+                let a = i.to_f32() * 0.698 + 0.3
+                let bite = std.f32.max(std.f32.sin(time * 4.0 + i.to_f32() * 1.9), 0.0) * 1.3
+                let d = 12.6 * left + 1.0 - bite
+                s.person(mut b, std.f32.cos(a) * d, 1.0 + std.f32.sin(a) * d, a + 3.1416, 0.0, 0xFFC09078, SKIN)
+            }
+            // One has had enough. A bird is feeding him another
+            s.body(mut b, 16.0, 13.0, 0.4, 0xFFC09078)
+            s.bird(mut b, 11.0, 15.0, 0.2, 0.0, 0xFF4A6888, 0xFF8AA0B8)
+            s.dot(mut b, 15.0, 15.4, 0.9, 0xFFB42C40)
+        }
+        29 => {
+            // The Ship of Fools. The mast is a tree, there is an owl in it, and nobody is steering
+            let roll = std.f32.sin(time * 0.9) * 1.2
+            for i in 0..3u32 { s.flat(mut b, -14.0 + i.to_f32() * 14.0 + roll, 9.0, 4.0, 0xFF2A4A50) }
+            s.line(mut b, -15.0, 3.0 + roll * 0.3, 15.0, 3.0 - roll * 0.3, 6.4, 0xFF5A3E2A)
+            s.line(mut b, -12.0, 3.0, 12.0, 3.0, 4.8, 0xFF3A281C)
+            for i in 0..5i32 { s.line(mut b, -11.0 + i.to_f32() * 5.5, -1.6, -11.0 + i.to_f32() * 5.5, 7.6, 0.6, 0xFF7A5A3E) }
+            for i in 0..7u32 {
+                let x = -11.0 + i.to_f32() * 3.6
+                let sing = std.f32.sin(time * 3.0 + i.to_f32() * 1.3)
+                s.person(mut b, x, 2.0 + (i % 2).to_f32() * 2.6 + sing * 0.4, if i < 3 { 0.2 } else { 3.0 }, 0.0, if i == 2 { 0xFF383844 } else if i == 3 { 0xFF7A5A40 } else { COATS[((id + i) % 6).to_u64()] }, SKIN)
+            }
+            // The mast, and the pancake on its string that they all try to bite
+            s.line(mut b, 1.0, 1.0, 2.0 + roll, -16.0, 0.9, 0xFF6A4E34)
+            for i in 0..8u32 { s.dot(mut b, 2.0 + roll + std.f32.cos(i.to_f32() * 0.8) * 4.0, -17.0 + std.f32.sin(i.to_f32() * 0.8) * 3.0, 2.1, if i % 2 == 0 { 0xFF385A50 } else { 0xFF2E4C46 }) }
+            s.dot(mut b, 2.0 + roll, -17.0, 1.5, 0xFF8A7050)
+            for d in [-1.0f32, 1.0] { s.dot(mut b, 2.0 + roll + d * 0.6, -16.6, 0.45, 0xFFF0D060) }
+            let swing = std.f32.sin(time * 2.0) * 3.6
+            s.line(mut b, 2.0 + roll, -12.0, swing, -1.4, 0.2, 0xFFA09080)
+            s.dot(mut b, swing, -1.0, 1.4, 0xFFC89850)
+            // Two in the water ask for a drink
+            s.person(mut b, -8.0, 12.6, -1.2, 0.0, 0xFFB08470, SKIN)
+            s.arm(mut b, -8.0, 12.0, -6.6, 8.4, 0xFFB08470)
+            s.line(mut b, 18.0, 6.0, 23.0, 9.0 + roll, 0.5, 0xFF6A4E34)
+            s.dot(mut b, 23.4, 9.4 + roll, 1.3, 0xFF7A5A3E)
+        }
+        30 => {
+            // The big fish eat the small fish. This one has found that it has legs
+            let walk = time * 5.0
+            for i in 0..4u32 {
+                let q = -6.0 + i.to_f32() * 4.0
+                let d: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+                s.line(mut b, q, d * 3.0, q + std.f32.sin(walk + i.to_f32() * 1.6) * 2.4, d * 8.4, 0.9, 0xFFB88470)
+                s.dot(mut b, q + std.f32.sin(walk + i.to_f32() * 1.6) * 2.4 + 0.8, d * 8.8, 1.0, 0xFFB88470)
+            }
+            s.fish(mut b, 0.0, 0.0, std.f32.sin(time * 1.2) * 0.08, 34.0, 0.7 + 0.3 * std.f32.sin(time * 2.0), 0xFF58708A)
+            // In its mouth another, in whose mouth another, in whose mouth a man
+            let gulp = between(p, 0.1, 0.9) * 5.0
+            s.fish(mut b, 15.0 - gulp, 0.0, 0.0, 13.0, 0.6, 0xFF8A6A58)
+            s.fish(mut b, 20.4 - gulp, 0.0, 0.0, 6.6, 0.4, 0xFF9AA8B0)
+            s.person(mut b, 24.0 - gulp, 0.0, 0.0, time * 9.0, coat, SKIN)
+            // Someone has cut a door in its side, and put up a ladder
+            s.box(mut b, -6.0, -2.4, 3.4, 4.4, 0xFF1A1014)
+            s.line(mut b, -5.0, -2.0, -8.0, -13.0, 0.4, 0xFF8A6A48)
+            s.line(mut b, -3.0, -2.0, -6.0, -13.0, 0.4, 0xFF8A6A48)
+            s.person(mut b, -6.0, -8.0 - std.f32.sin(time * 1.5), 1.4, time * 3.0, other, SKIN)
+            s.bird(mut b, 10.0, 14.0, -2.2, 0.0, 0xFF7A3A40, 0xFFA09890)
+            s.line(mut b, 11.0, 13.0, 4.0, 4.0, 0.35, 0xFFC0C8D0)
+        }
+        31 => {
+            // The world is a wagon of hay, and everyone grabs what he can. Here it is spare parts
+            let x = -8.0 + p * 14.0
+            for d in [-1.0f32, 1.0] { for q in 0..2i32 {
+                s.dot(mut b, x - 6.0 + q.to_f32() * 12.0, d * 8.6, 3.0, 0xFF4A3A2C)
+                s.dot(mut b, x - 6.0 + q.to_f32() * 12.0, d * 8.6, 1.1, 0xFF9A8A60)
+            } }
+            s.box(mut b, x - 11.0, -7.0, 22.0, 14.0, 0xFF5A4430)
+            for i in 0..26i32 {
+                let hx = x - 8.6 + hash_unit(i, 1, id) * 17.0
+                let hy = -5.6 + hash_unit(i, 2, id) * 11.0
+                let a = hash_unit(i, 3, id) * 3.14
+                s.line(mut b, hx, hy, hx + std.f32.cos(a) * 3.6, hy + std.f32.sin(a) * 3.6, 0.9, if i % 5 == 0 { 0xFFB88470 } else if i % 3 == 0 { 0xFF9A98A8 } else { 0xFFC0A048 })
+            }
+            // Lovers on top, with music. An angel prays; a blue devil plays his own nose
+            s.person(mut b, x - 1.0, -1.0, 0.4, 0.0, 0xFFB05870, SKIN)
+            s.person(mut b, x + 2.4, 0.4, 3.4, 0.0, 0xFF5870A0, SKIN)
+            s.bird(mut b, x + 5.6, -2.0 + std.f32.sin(time * 5.0) * 0.4, 2.9, 0.0, 0xFF4058A0, 0xFF6078C0)
+            for i in 0..8u32 {
+                let d: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+                let gx = x - 9.0 + (i / 2).to_f32() * 6.0
+                let grab = std.f32.max(std.f32.sin(time * 3.4 + i.to_f32() * 1.7), 0.0) * 2.0
+                s.person(mut b, gx, d * (13.0 - grab), - d * 1.571, time * 5.0, COATS[((id + i) % 6).to_u64()], SKIN)
+                s.arm(mut b, gx, d * (12.0 - grab), gx + 0.6, d * (8.0 - grab), COATS[((id + i) % 6).to_u64()])
+            }
+            // What pulls it is not human. Someone is under the wheel
+            for i in 0..3u32 { s.bird(mut b, x + 17.0, -5.0 + i.to_f32() * 5.0, 0.0, time * 4.0 + i.to_f32(), 0xFF7A4030, 0xFF8A5040) }
+            s.line(mut b, x + 11.0, 0.0, x + 16.0, 0.0, 0.6, 0xFF6A5038)
+            s.pool(mut b, x - 6.0, 12.0, 1.0 + p * 2.0)
+            s.body(mut b, x - 7.0, 11.0, 0.3, coat)
+        }
+        32 => {
+            // Two ears and a knife. It rolls over those who would not listen
+            let x = -14.0 + p * 28.0
+            let tilt = std.f32.sin(time * 1.6) * 0.8
+            for i in 0..5i32 {
+                let bx = -16.0 + i.to_f32() * 8.0
+                if bx > x + 6.0 { s.person(mut b, bx, (i % 2).to_f32() * 6.0 - 3.0, 0.0, time * 9.0 + i.to_f32(), COATS[((id + i.to_u32()) % 6).to_u64()], SKIN) }
+                else {
+                    s.pool(mut b, bx, (i % 2).to_f32() * 6.0 - 3.0, 2.6)
+                    s.body(mut b, bx, (i % 2).to_f32() * 6.0 - 3.0, i.to_f32() * 1.3, COATS[((id + i.to_u32()) % 6).to_u64()])
+                }
+            }
+            // The blade: broad, with a back and an edge, clamped between them
+            for q in 0..9i32 {
+                let bx = x + 2.0 + q.to_f32() * 2.0
+                let wide = 3.4 - std.f32.max(q.to_f32() - 5.0, 0.0) * 0.95
+                s.line(mut b, bx, tilt * 0.1 * q.to_f32() - 1.6, bx, tilt * 0.1 * q.to_f32() - 1.6 + wide, 1.0, 0xFFA8B0BC)
+            }
+            s.line(mut b, x + 1.0, 2.4, x + 13.0, 2.4 + tilt * 0.6, 0.4, 0xFFF0F4FF)
+            for d in [-1.0f32, 1.0] {
+                // An ear lying on its side: a long shell with a rolled rim, a fold inside it, a lobe
+                for q in 0..7u32 {
+                    let t = q.to_f32() / 6.0
+                    s.dot(mut b, x - 9.0 + t * 13.0, d * (7.4 + std.f32.sin(t * 3.1416) * 1.6), 2.4 + std.f32.sin(t * 2.6 + 0.3) * 1.5, 0xFFA87460)
+                }
+                let px = x + 5.0
+                let py = d * 5.6
+                for q in 1..12u32 {
+                    let a = q.to_f32() / 11.0 * 3.9
+                    let nx = x - 2.0 + std.f32.cos(a) * 7.6
+                    let ny = d * (6.4 + std.f32.sin(a) * 5.4)
+                    s.line(mut b, px, py, nx, ny, 1.1, 0xFFC8947C)
+                    px = nx
+                    py = ny
+                }
+                for q in 0..5u32 { s.line(mut b, x - 5.0 + q.to_f32() * 1.7, d * (8.6 - q.to_f32() * 0.2), x - 3.4 + q.to_f32() * 1.7, d * (8.4 - q.to_f32() * 0.5), 0.8, 0xFFB88068) }
+                s.dot(mut b, x + 0.6, d * 5.8, 1.3, 0xFF3A1A1C)
+                s.dot(mut b, x + 5.6, d * 5.0, 2.1, 0xFFC08C74)
+            }
+            // An arrow through both
+            s.line(mut b, x - 4.0, -15.0, x - 3.0, 15.0, 0.45, 0xFF7A5A3A)
+            s.line(mut b, x - 3.0, 15.0, x - 3.0, 17.0, 0.9, 0xFF98A0AC)
+            // A small black devil shows them the way
+            s.bird(mut b, x - 11.0, 0.0, 0.0, time * 6.0, 0xFF26242C, 0xFF34323C)
+        }
+        33 => {
+            // On the ice, on blades, on time. The ice is not what it was
+            s.flat(mut b, 0.0, 0.0, 19.0, 0xFF4A6A80)
+            s.flat(mut b, 0.0, 0.0, 17.6, 0xFF5C8098)
+            s.flat(mut b, 7.0, 5.0, 4.4, 0xFF10202C)
+            for i in 0..5u32 { s.line(mut b, 7.0, 5.0, 7.0 + std.f32.cos(i.to_f32() * 1.3) * 9.0, 5.0 + std.f32.sin(i.to_f32() * 1.3) * 7.0, 0.25, 0xFFB8D8E4) }
+            for i in 0..4u32 {
+                let a = time * (0.6 + i.to_f32() * 0.09) + i.to_f32() * 1.6
+                let x = std.f32.cos(a) * 13.0
+                let y = std.f32.sin(a * 1.0) * 11.0
+                s.line(mut b, x - std.f32.sin(a) * -3.0, y + std.f32.cos(a) * -3.0, x + std.f32.sin(a) * -3.0, y - std.f32.cos(a) * -3.0, 0.5, 0xFFD8E4EC)
+                s.person(mut b, x, y, a + 1.571, time * 2.0, COATS[((id + i) % 6).to_u64()], SKIN)
+            }
+            // The messenger: a bird with a funnel on his head and a letter on his beak
+            let m = time * 0.45
+            s.bird(mut b, std.f32.cos(m) * 7.0 - 3.0, std.f32.sin(m) * 6.0 - 2.0, m + 1.571, time * 2.0, 0xFF9A4038, 0xFF807060)
+            s.funnel(mut b, std.f32.cos(m) * 7.0 - 3.0, std.f32.sin(m) * 6.0 - 2.0)
+            // Two arms, and then none
+            let under = between(p, 0.35, 0.9)
+            if under < 1.0 {
+                let sink = Stage { x: s.x + 7.0 * s.k, y: s.y + 5.0 * s.k, k: s.k * (1.0 - under * 0.4), gore }
+                sink.line(mut b, -1.4, 0.0, -2.6, -3.6 + std.f32.sin(time * 9.0), 0.7, 0xFFC09080)
+                sink.line(mut b, 1.4, 0.0, 2.6, -3.6 + std.f32.cos(time * 9.0), 0.7, 0xFFC09080)
+                sink.dot(mut b, 0.0, 0.0, 1.5, SKIN)
+            }
+        }
+        34 => {
+            // The Tree Man looks back over his shoulder. There is a tavern in him, and he cannot leave it
+            let sway = std.f32.sin(time * 0.6) * 0.8
+            for d in [-1.0f32, 1.0] {
+                // Boats for shoes, dead trees for legs
+                s.line(mut b, d * 9.0 - 4.0, 18.0, d * 9.0 + 4.0, 18.0, 2.2, 0xFF5A3E2C)
+                s.line(mut b, d * 9.0, 17.0, d * 5.0 + sway, 3.0, 1.9, 0xFFA89880)
+                for i in 0..3u32 { s.line(mut b, d * (8.4 - i.to_f32()), 14.0 - i.to_f32() * 3.4, d * (13.0 - i.to_f32()), 10.0 - i.to_f32() * 3.6, 0.5, 0xFF988870) }
+            }
+            s.dot(mut b, sway, -1.0, 9.0, 0xFFC4B8A4)
+            s.dot(mut b, sway - 1.0, -3.0, 7.4, 0xFFD0C4B0)
+            s.flat(mut b, sway + 0.6, 1.4, 5.4, 0xFF241014)
+            s.box(mut b, sway - 2.6, 0.6, 6.0, 2.0, 0xFF6A4A30)
+            for i in 0..3u32 { s.person(mut b, sway - 2.4 + i.to_f32() * 2.8, 3.8 + std.f32.sin(time * 2.0 + i.to_f32()) * 0.3, -1.571, 0.0, COATS[((id + i) % 6).to_u64()], SKIN) }
+            s.dot(mut b, sway + 0.4, 0.8, 0.7, 0xFFFFC860)
+            // His face, turned to you, under a millstone where they dance round a bagpipe
+            s.dot(mut b, sway - 2.4, -20.4, 5.2, 0xFFB0A898)
+            s.dot(mut b, sway - 2.4, -20.4, 2.0, 0xFFC05868)
+            s.line(mut b, sway - 2.4, -20.4, sway - 0.4, -24.6, 0.5, 0xFFC88890)
+            for i in 0..4u32 {
+                let a = time * 1.1 + i.to_f32() * 1.571
+                let one = Stage { x: s.x + (sway - 2.4 + std.f32.cos(a) * 4.0) * s.k, y: s.y + (-20.4 + std.f32.sin(a) * 3.4) * s.k, k: s.k * 0.6, gore }
+                if i % 2 == 0 { one.bird(mut b, 0.0, 0.0, a + 1.571, time * 5.0, 0xFF7A3038, 0xFF605060) } else { one.person(mut b, 0.0, 0.0, a + 1.571, time * 5.0, 0xFFC09080, SKIN) }
+            }
+            s.dot(mut b, sway - 3.0, -13.0, 4.0, 0xFFD8B8A0)
+            s.dot(mut b, sway - 4.4, -12.4, 0.5, 0xFF201014)
+            s.dot(mut b, sway - 2.0, -12.0, 0.5, 0xFF201014)
+            s.line(mut b, sway - 4.0, -10.6, sway - 2.2, -10.4, 0.3, 0xFF7A3A38)
+            // One more guest on the ladder
+            s.line(mut b, 7.0, 6.0, 15.0, 16.0, 0.4, 0xFF8A6A48)
+            s.person(mut b, 14.0 - p * 6.0, 15.0 - p * 7.6, -2.3, time * 3.0, coat, SKIN)
+        }
+        35 => {
+            // The Prince of Hell sits on his high chair, a kettle on his head, and dines. What he has done with
+            // goes out below, in a blue bubble, into the pit
+            s.flat(mut b, 0.0, 15.0, 6.6, 0xFF3A2418)
+            s.flat(mut b, 0.0, 15.0, 5.2, 0xFF0C0608)
+            for d in [-1.0f32, 1.0] { s.line(mut b, d * 6.0, -12.0, d * 6.6, 9.0, 1.0, 0xFF7A5838) }
+            s.box(mut b, -6.0, -3.0, 12.0, 7.0, 0xFF8A6440)
+            s.dot(mut b, 0.0, -2.0, 5.6, 0xFF3A6A90)
+            s.dot(mut b, 0.0, -6.0, 4.4, 0xFF4478A0)
+            for d in [-1.0f32, 1.0] { s.line(mut b, d * 4.0, -4.0, d * 5.4, 2.0, 1.3, 0xFF3A6A90) }
+            // The head, the bill, the kettle
+            s.dot(mut b, 0.0, -10.0, 3.8, 0xFF5088B0)
+            s.dot(mut b, 0.0, -12.4, 4.2, 0xFF4A4048)
+            s.dot(mut b, 0.0, -12.8, 2.6, 0xFF6A6068)
+            for d in [-1.0f32, 1.0] { s.dot(mut b, d * 2.4, -8.8, 1.0, 0xFFE8D890) ; s.dot(mut b, d * 2.4, -8.5, 0.5, 0xFF100808) }
+            let bite = 0.5 + 0.5 * std.f32.sin(time * 1.8)
+            for d in [-1.0f32, 1.0] { s.line(mut b, d * 1.2, -7.6, d * (0.5 + bite), -2.6, 0.8, 0xFFC8A050) }
+            // Dinner goes in head first, and swallows fly out of it
+            let down = std.f32.fract(p * 2.4)
+            let meal = Stage { x: s.x, y: s.y + (3.6 - down * 6.0) * s.k, k: s.k * (0.85 - down * 0.2), gore }
+            if down < 0.85 { meal.body(mut b, 0.0, 0.0, -1.571 + std.f32.sin(time * 8.0) * 0.15, 0xFFC08C78) }
+            for i in 0..4u32 {
+                let fly = std.f32.fract(time * 0.4 + i.to_f32() * 0.25)
+                let fx = (4.0 + fly * 17.0) * (if i % 2 == 0 { -1.0 } else { 1.0 })
+                let fy = -2.0 - fly * (6.0 + i.to_f32() * 3.0)
+                let flap = std.f32.sin(time * 14.0 + i.to_f32()) * 0.8
+                s.line(mut b, fx - 1.5, fy - flap, fx, fy, 0.4, 0xFF26242C)
+                s.line(mut b, fx + 1.5, fy - flap, fx, fy, 0.4, 0xFF26242C)
+            }
+            // The bubble
+            let sink = std.f32.fract(p * 2.4 + 0.5)
+            s.dot(mut b, 0.0, 6.0 + sink * 8.0, 3.4 * (1.0 - sink * 0.5), 0xFF6AA0C8)
+            s.dot(mut b, -0.8, 5.2 + sink * 8.0, 1.0, 0xFFD0E8F0)
+            // Those who wait: a glutton, a miser, someone vain with a mirror in a devil's back
+            for i in 0..3u32 { s.person(mut b, -17.0 + i.to_f32() * 5.0, 14.0 + (i % 2).to_f32() * 3.0, 0.2, 0.0, COATS[((id + i) % 6).to_u64()], SKIN) }
+            s.bird(mut b, 13.0, 14.0, 3.0, 0.0, 0xFF603038, 0xFF706058)
+            s.person(mut b, 18.0, 16.0, 3.3, 0.0, 0xFFC09080, SKIN)
+        }
+        _ => {
+            // Everyone kneels but the one on the skulls
+            for i in 0..3i32 { s.dot(mut b, -3.0 + i.to_f32() * 3.0, -8.0, 2.0, 0xFFC8B898) }
+            s.person(mut b, 0.0, -10.0, 1.57, 0.0, 0xFFC02818, 0xFFE05828)
+            let reach = std.f32.sin(time * 1.6) * 1.5
+            s.arm(mut b, -1.0, -10.0, -6.0, -8.0 + reach, 0xFFC02818)
+            s.arm(mut b, 1.0, -10.0, 6.0, -8.0 - reach, 0xFFC02818)
+            for i in 0..9i32 {
+                let x = -10.0 + (i % 3).to_f32() * 10.0 + hash_unit(i, 4, id) * 2.0
+                let y = 1.0 + (i / 3).to_f32() * 6.0
+                let bow = std.f32.max(std.f32.sin(time * 1.6 - (i / 3).to_f32() * 0.5), 0.0)
+                s.dot(mut b, x, y, 1.9, 0xFF6A5448)
+                s.dot(mut b, x, y - 1.0 - bow * 1.4, 1.1, SKIN)
+            }
+        }
+    }
+    b.finish(0xFF08060A)
+}

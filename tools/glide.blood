@@ -1,0 +1,23 @@
+/// Twenty-four frames in a row of the street from above and of the title's skyline, to measure how evenly
+/// each layer moves.
+namespace bloodrun.glide
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("out")?
+        let art = bloodrun.bake_art()
+        let c = bloodrun.Canvas.new(bloodrun.PIXEL_W, bloodrun.PIXEL_H)
+        let g = bloodrun.Game.new(5)
+        bloodrun.start_run(mut g, art, 0)
+        for _ in 0..60u32 { g.step(art, 0) }
+        let t = g.t
+        for n in 0..24u32 {
+            // Only the ground moves: the clock stands still, so rain, clouds and people do too
+            g.terrain.advance(bloodrun.SCROLL_PX_S / 60.0, 0.0)
+            g.terrain.draw(art, mut c, bloodrun.CityView { time: t, depth: 0.0, sign_light: 0.0 })
+            bloodrun.write_ppm(c, "out/glide_a${100 + n}.ppm")?
+            bloodrun.draw_skyline(mut c, art, 5.0 + n.to_f32() / 60.0, 0.0)
+            bloodrun.write_ppm(c, "out/glide_b${100 + n}.ppm")?
+        }
+    }
+}

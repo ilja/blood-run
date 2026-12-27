@@ -1,0 +1,930 @@
+/// The enemies: what each one is, how it moves, how it warns you, and how it dies.
+namespace bloodrun
+
+/// Fixed facts about a kind of foe, indexed by kind in the order set in art.blood.
+@derive(Copy)
+priv struct FoeSpec { life: f32, r: f32, wide: f32 = 1.0, blood: u32, score: u64, gore: u32, metal: bool = false }
+
+priv fn foe_spec(kind: u32) -> FoeSpec {
+    match kind {
+        0 => FoeSpec { life: 20.0, r: 12.0, blood: 2, score: 50, gore: 7, metal: true }
+        1 => FoeSpec { life: 130.0, r: 18.0, wide: 1.3, blood: 6, score: 220, gore: 14, metal: true }
+        2 => FoeSpec { life: 80.0, r: 14.0, blood: 4, score: 150, gore: 8, metal: true }
+        3 => FoeSpec { life: 380.0, r: 24.0, wide: 1.4, blood: 14, score: 900, gore: 40, metal: true }
+        4 => FoeSpec { life: 40.0, r: 13.0, blood: 3, score: 80, gore: 16 }
+        5 => FoeSpec { life: 150.0, r: 18.0, blood: 7, score: 260, gore: 30 }
+        6 => FoeSpec { life: 45.0, r: 10.0, blood: 2, score: 60, gore: 12 }
+        7 => FoeSpec { life: 90.0, r: 16.0, blood: 5, score: 180, gore: 34 }
+        8 => FoeSpec { life: 75.0, r: 14.0, wide: 1.4, blood: 4, score: 160, gore: 22 }
+        9 => FoeSpec { life: 60.0, r: 13.0, blood: 3, score: 140, gore: 16 }
+        10 => FoeSpec { life: 520.0, r: 26.0, wide: 1.2, blood: 18, score: 1200, gore: 60 }
+        11 => FoeSpec { life: 480.0, r: 25.0, blood: 16, score: 1000, gore: 60 }
+        12 => FoeSpec { life: 260.0, r: 19.0, wide: 1.1, blood: 8, score: 420, gore: 18, metal: true }
+        13 => FoeSpec { life: 230.0, r: 17.0, blood: 8, score: 460, gore: 22, metal: true }
+        14 => FoeSpec { life: 640.0, r: 27.0, wide: 1.25, blood: 20, score: 1500, gore: 50, metal: true }
+        15 => FoeSpec { life: 90.0, r: 14.0, blood: 4, score: 240, gore: 14, metal: true }
+        16 => FoeSpec { life: 700.0, r: 22.0, wide: 1.9, blood: 18, score: 1400, gore: 30, metal: true }
+        17 => FoeSpec { life: 70.0, r: 14.0, blood: 2, score: 90, gore: 24 }
+        18 => FoeSpec { life: 55.0, r: 13.0, blood: 2, score: 160, gore: 12 }
+        19 => FoeSpec { life: 17000.0, r: 38.0, wide: 1.7, blood: 60, score: 10000, gore: 90, metal: true }
+        20 => FoeSpec { life: 28000.0, r: 44.0, wide: 1.4, blood: 70, score: 20000, gore: 130 }
+        21 => FoeSpec { life: 34500.0, r: 48.0, wide: 1.5, blood: 75, score: 26000, gore: 170 }
+        22 => FoeSpec { life: 40500.0, r: 48.0, wide: 1.6, blood: 75, score: 32000, gore: 110, metal: true }
+        23 => FoeSpec { life: 43500.0, r: 48.0, wide: 1.6, blood: 80, score: 40000, gore: 120, metal: true }
+        _ => FoeSpec { life: 46500.0, r: 50.0, wide: 1.1, blood: 80, score: 50000, gore: 170 }
+    }
+}
+
+/// What killed you, for the game over screen, and what a boss is called.
+pub fn foe_name(kind: u32) -> str {
+    match kind {
+        0 => "A POLICE DRONE"
+        1 => "A RIOT GUNSHIP"
+        2 => "A STREET GUN"
+        3 => "AN ORGAN HAULER"
+        4 => "A TICK"
+        5 => "A FLOATER"
+        6 => "THE WORM"
+        7 => "A BURSTING SAC"
+        8 => "AN IMP"
+        9 => "A FLYING SKULL"
+        10 => "A BARON"
+        11 => "A COCOON"
+        12 => "A POLICE WALKER"
+        13 => "A SPIDER TANK"
+        14 => "A WARLORD"
+        15 => "A BOMB RIDER"
+        16 => "A BOMBER"
+        17 => "THE DROWNED"
+        18 => "A MOSQUITO"
+        19 => "THE WARDEN"
+        20 => "THE GULLET"
+        21 => "THE BOG MOTHER"
+        22 => "THE IRON EYE"
+        23 => "GENERAL WINTER"
+        _ => "THE RED KING"
+    }
+}
+
+/// What a boss is known for, under its name.
+pub fn boss_title(kind: u32) -> str {
+    match kind {
+        19 => "CHIEF OF POLICE. HE WANTS IT BACK"
+        20 => "IT ATE THE NINTH DISTRICT"
+        21 => "EVERYONE WHO EVER DROWNED HERE"
+        22 => "IT NEVER BLINKS"
+        23 => "HE HAS WON EVERY WAR SO FAR"
+        _ => "RENT COLLECTOR"
+    }
+}
+
+pub fn foe_radius(kind: u32) -> f32 { foe_spec(kind).r * BODY }
+pub fn foe_spec_metal(kind: u32) -> bool { foe_spec(kind).metal }
+pub fn foe_wide(kind: u32) -> f32 { foe_spec(kind).wide }
+/// What the maw can swallow whole. A sac is small enough, but it bursts.
+pub fn is_small_prey(kind: u32) -> bool { kind == DART || kind == TICK || kind == WORM || kind == SKULL || kind == ZOMBIE || kind == MOSQUITO }
+pub fn foe_bleeds(kind: u32) -> bool { !foe_spec(kind).metal }
+
+/// A group in a stage: when it starts, what it is, how many, where across the screen (0 to 1) and how
+/// far apart in seconds. A `mirror` group alternates sides.
+@derive(Copy)
+pub struct Wave { pub at: f32, pub kind: u32, pub count: u32 = 1, pub x: f32 = 0.5, pub gap: f32 = 0.4, pub mirror: bool = false }
+
+/// Each stage introduces an idea alone, then mixes it with the ones before, then lets go before the boss.
+pub fn stage_waves(stage: u32) -> Vec<Wave> {
+    match stage {
+        0 => [
+            Wave { at: 3.0, kind: DART, count: 5, x: 0.3 }
+            Wave { at: 6.5, kind: DART, count: 5, x: 0.7 }
+            Wave { at: 10.0, kind: DART, count: 8, x: 0.2, gap: 0.3, mirror: true }
+            Wave { at: 13.0, kind: CARRIER, x: 0.5 }
+            Wave { at: 18.0, kind: TURRET, count: 2, x: 0.25, gap: 0.9, mirror: true }
+            Wave { at: 21.0, kind: GUNSHIP, x: 0.5 }
+            Wave { at: 23.0, kind: DART, count: 8, x: 0.15, gap: 0.3, mirror: true }
+            Wave { at: 26.5, kind: STALKER, x: 0.5 }
+            Wave { at: 31.0, kind: TURRET, count: 3, x: 0.2, gap: 1.2, mirror: true }
+            Wave { at: 33.0, kind: CARRIER, x: 0.4 }
+            Wave { at: 34.5, kind: DART, count: 10, x: 0.5, gap: 0.25 }
+            Wave { at: 40.0, kind: TICK, count: 4, x: 0.3, gap: 0.6, mirror: true }
+            Wave { at: 42.0, kind: STALKER, count: 2, x: 0.24, gap: 0.6, mirror: true }
+            Wave { at: 44.0, kind: GUNSHIP, x: 0.5 }
+            Wave { at: 46.0, kind: TICK, count: 7, x: 0.2, gap: 0.35, mirror: true }
+        ]
+        1 => [
+            Wave { at: 3.0, kind: TICK, count: 7, x: 0.25, gap: 0.35, mirror: true }
+            Wave { at: 7.0, kind: FLOATER, x: 0.5 }
+            Wave { at: 11.0, kind: WORM, count: 13, x: 0.3, gap: 0.13 }
+            Wave { at: 14.0, kind: COCOON, x: 0.6 }
+            Wave { at: 18.0, kind: SAC, count: 4, x: 0.2, gap: 0.7, mirror: true }
+            Wave { at: 22.0, kind: FLOATER, count: 2, x: 0.25, gap: 0.3, mirror: true }
+            Wave { at: 25.0, kind: TICK, count: 9, x: 0.5, gap: 0.3 }
+            Wave { at: 28.0, kind: WORM, count: 16, x: 0.7, gap: 0.13 }
+            Wave { at: 32.0, kind: COCOON, x: 0.35 }
+            Wave { at: 34.0, kind: SAC, count: 6, x: 0.12, gap: 0.5, mirror: true }
+            Wave { at: 20.0, kind: SPIDER, x: 0.5 }
+            Wave { at: 38.0, kind: SPIDER, count: 2, x: 0.3, gap: 0.5, mirror: true }
+            Wave { at: 40.0, kind: FLOATER, count: 3, x: 0.2, gap: 0.9, mirror: true }
+            Wave { at: 44.0, kind: WORM, count: 12, x: 0.25, gap: 0.13 }
+            Wave { at: 45.0, kind: WORM, count: 12, x: 0.75, gap: 0.13 }
+        ]
+        2 => [
+            Wave { at: 3.0, kind: ZOMBIE, count: 6, x: 0.25, gap: 0.4, mirror: true }
+            Wave { at: 7.0, kind: MOSQUITO, count: 3, x: 0.3, gap: 0.6, mirror: true }
+            Wave { at: 11.0, kind: ZOMBIE, count: 9, x: 0.5, gap: 0.35 }
+            Wave { at: 14.0, kind: COCOON, x: 0.5 }
+            Wave { at: 18.0, kind: MOSQUITO, count: 5, x: 0.15, gap: 0.5, mirror: true }
+            Wave { at: 21.0, kind: STALKER, x: 0.4 }
+            Wave { at: 23.0, kind: ZOMBIE, count: 10, x: 0.2, gap: 0.3, mirror: true }
+            Wave { at: 28.0, kind: FLOATER, count: 2, x: 0.28, gap: 0.4, mirror: true }
+            Wave { at: 31.0, kind: ZOMBIE, count: 12, x: 0.1, gap: 0.25, mirror: true }
+            Wave { at: 33.0, kind: COCOON, x: 0.62 }
+            Wave { at: 36.0, kind: SPIDER, count: 2, x: 0.3, gap: 0.5, mirror: true }
+            Wave { at: 38.0, kind: MOSQUITO, count: 7, x: 0.2, gap: 0.4, mirror: true }
+            Wave { at: 42.0, kind: SAC, count: 4, x: 0.2, gap: 0.5, mirror: true }
+            Wave { at: 44.0, kind: ZOMBIE, count: 16, x: 0.3, gap: 0.25, mirror: true }
+        ]
+        3 => [
+            Wave { at: 3.0, kind: DART, count: 8, x: 0.2, gap: 0.3, mirror: true }
+            Wave { at: 6.5, kind: STALKER, count: 2, x: 0.27, gap: 0.4, mirror: true }
+            Wave { at: 11.5, kind: SPIDER, count: 2, x: 0.3, gap: 0.6, mirror: true }
+            Wave { at: 15.0, kind: CARRIER, x: 0.5 }
+            Wave { at: 17.0, kind: TURRET, count: 4, x: 0.15, gap: 0.7, mirror: true }
+            Wave { at: 21.0, kind: WARLORD, x: 0.5 }
+            Wave { at: 26.0, kind: TICK, count: 8, x: 0.2, gap: 0.3, mirror: true }
+            Wave { at: 29.0, kind: SPIDER, count: 3, x: 0.2, gap: 0.8, mirror: true }
+            Wave { at: 33.0, kind: CARRIER, x: 0.4 }
+            Wave { at: 35.0, kind: STALKER, count: 3, x: 0.24, gap: 0.9, mirror: true }
+            Wave { at: 40.0, kind: WARLORD, x: 0.35 }
+            Wave { at: 41.0, kind: DART, count: 12, x: 0.5, gap: 0.22 }
+            Wave { at: 45.0, kind: GUNSHIP, count: 2, x: 0.25, gap: 0.3, mirror: true }
+            Wave { at: 47.0, kind: SPIDER, count: 2, x: 0.25, gap: 0.3, mirror: true }
+        ]
+        4 => [
+            Wave { at: 3.0, kind: RIDER, count: 3, x: 0.3, gap: 0.8, mirror: true }
+            Wave { at: 7.0, kind: DART, count: 8, x: 0.2, gap: 0.3, mirror: true }
+            Wave { at: 10.0, kind: BOMBER, x: 0.35 }
+            Wave { at: 15.0, kind: STALKER, count: 2, x: 0.24, gap: 0.5, mirror: true }
+            Wave { at: 17.0, kind: CARRIER, x: 0.5 }
+            Wave { at: 20.0, kind: RIDER, count: 6, x: 0.15, gap: 0.6, mirror: true }
+            Wave { at: 24.0, kind: GUNSHIP, count: 2, x: 0.25, gap: 0.4, mirror: true }
+            Wave { at: 28.0, kind: BOMBER, x: 0.65 }
+            Wave { at: 30.0, kind: SKULL, count: 6, x: 0.1, gap: 0.4, mirror: true }
+            Wave { at: 33.0, kind: CARRIER, x: 0.6 }
+            Wave { at: 35.0, kind: SPIDER, count: 3, x: 0.2, gap: 0.7, mirror: true }
+            Wave { at: 39.0, kind: BOMBER, count: 2, x: 0.3, gap: 1.6, mirror: true }
+            Wave { at: 43.0, kind: RIDER, count: 9, x: 0.1, gap: 0.45, mirror: true }
+            Wave { at: 46.0, kind: WARLORD, x: 0.5 }
+        ]
+        _ => [
+            Wave { at: 3.0, kind: IMP, count: 5, x: 0.3, gap: 0.5, mirror: true }
+            Wave { at: 7.0, kind: SKULL, count: 4, x: 0.2, gap: 0.6, mirror: true }
+            Wave { at: 11.0, kind: BARON, x: 0.5 }
+            Wave { at: 15.0, kind: COCOON, x: 0.4 }
+            Wave { at: 17.0, kind: IMP, count: 8, x: 0.15, gap: 0.4, mirror: true }
+            Wave { at: 21.5, kind: SKULL, count: 8, x: 0.1, gap: 0.35, mirror: true }
+            Wave { at: 25.0, kind: FLOATER, count: 2, x: 0.2, gap: 0.2, mirror: true }
+            Wave { at: 27.0, kind: BARON, x: 0.28 }
+            Wave { at: 27.5, kind: WARLORD, x: 0.7 }
+            Wave { at: 33.0, kind: COCOON, x: 0.6 }
+            Wave { at: 34.0, kind: SAC, count: 5, x: 0.15, gap: 0.5, mirror: true }
+            Wave { at: 37.0, kind: IMP, count: 10, x: 0.5, gap: 0.3 }
+            Wave { at: 41.0, kind: SKULL, count: 10, x: 0.08, gap: 0.3, mirror: true }
+            Wave { at: 44.5, kind: WARLORD, x: 0.5 }
+            Wave { at: 46.0, kind: WORM, count: 16, x: 0.5, gap: 0.13 }
+        ]
+    }
+}
+
+pub fn spawn_from_wave(mut g: Game, w: Wave, i: u32) {
+    let x = if w.mirror && i % 2 == 1 { 1.0 - w.x } else { w.x }
+    spawn_foe(mut g, w.kind, x * 384.0, -34.0)
+}
+
+pub fn spawn_foe(mut g: Game, kind: u32, x: f32, y: f32) {
+    let spec = foe_spec(kind)
+    let seed = g.rng.unit()
+    let life = if kind >= WARDEN { spec.life } else { spec.life * (1.0 + g.stage.to_f32() * FOE_LIFE_PER_STAGE) }
+    if g.foes.len() < 90 {
+        g.foe_id += 1
+        g.foes.push(Foe { id: g.foe_id, kind, x, y, home_x: x, life, life_max: life, seed, wait: FOE_HOLD_FIRE_S + 0.5 + seed * 0.8 })
+    }
+}
+
+/// Fires one shot from (x, y) along `angle`.
+priv fn shoot(mut g: Game, x: f32, y: f32, angle: f32, speed: f32, r: f32) {
+    let v = speed * FOE_SHOT_PACE
+    if g.foe_shots.len() < 420 && y > 0.0 { g.foe_shots.push(FoeShot { x, y, vx: std.f32.cos(angle) * v, vy: std.f32.sin(angle) * v, r: r * 0.92 }) }
+}
+
+/// Whether a boss is down to its last strength.
+pub fn in_last_stand(f: Foe) -> bool { f.kind >= WARDEN && f.phase >= 5000 }
+
+priv fn aim(g: Game, x: f32, y: f32) -> f32 { std.f32.atan2(g.ship.y - y, g.ship.x - x) }
+
+priv fn fan(mut g: Game, x: f32, y: f32, count: u32, spread: f32, speed: f32, r: f32) {
+    let to = aim(g, x, y)
+    for i in 0..count { shoot(mut g, x, y, to + (i.to_f32() - (count - 1).to_f32() * 0.5) * spread, speed, r) }
+}
+
+priv fn circle(mut g: Game, x: f32, y: f32, count: u32, turn: f32, speed: f32, r: f32) {
+    for i in 0..count { shoot(mut g, x, y, turn + i.to_f32() * 6.2832 / count.to_f32(), speed, r) }
+}
+
+/// Lets only one aimed attack start at a time, so a crowd takes turns.
+priv fn may_attack(mut g: Game, f: Foe) -> bool {
+    if f.wait > 0.0 || g.aim_wait > 0.0 || f.y < 12.0 || f.y > 215.0 || !(g.mode is .Playing) { return false }
+    g.aim_wait = AIMED_SHOT_GAP_S
+    true
+}
+
+pub fn step_foes(mut g: Game, dt: f32) {
+    g.aim_wait -= dt
+    let i: u64 = 0
+    while i < g.foes.len() {
+        let f = g.foes[i]
+        if f.life > 0.0 {
+            f.t += dt
+            f.wait -= dt * (if f.kind >= WARDEN { if in_last_stand(f) { BOSS_PACE * LAST_STAND_PACE } else { BOSS_PACE } } else { FOE_PACE })
+            f.flash = std.f32.max(f.flash - dt, 0.0)
+            f.push *= std.f32.exp(-14.0 * dt)
+            move_foe(mut g, mut f, dt)
+            f.x += f.vx * dt
+            f.y += f.vy * dt - f.push * dt
+            g.foes[i] = f
+            if f.kind >= WARDEN { step_rig(mut g, f, dt, false) }
+            if !(g.mode is .Dying) && f.kind != TURRET && std.f32.abs(f.x - g.ship.x) < foe_radius(f.kind) * foe_wide(f.kind) * 0.75 + HURT_RADIUS_PX
+                && std.f32.abs(f.y - g.ship.y) < foe_radius(f.kind) * 0.75 + HURT_RADIUS_PX {
+                if f.kind == ZOMBIE || f.kind == MOSQUITO {
+                    if g.ship.mercy <= 0.0 { rob_ship(mut g, i) }
+                } else if hurt_ship(mut g, RAM_HURT, foe_name(f.kind)) && f.kind < WARDEN { hurt_foe(mut g, i, if f.kind == RIDER { 999.0 } else { 60.0 }, true) }
+            }
+        }
+        if g.foes[i].life <= 0.0 {
+            let dead = g.foes[i]
+            swap_drop(mut g.foes, i)
+            kill_foe(mut g, dead)
+        } else if f.y > 336.0 || f.x < -90.0 || f.x > 474.0 {
+            swap_drop(mut g.foes, i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn move_foe(mut g: Game, mut f: Foe, dt: f32) {
+    match f.kind {
+        0 => {
+            f.vy = 105.0
+            f.vx = std.f32.cos(f.t * 2.6) * 95.0 * (if f.home_x > 192.0 { -1.0 } else { 1.0 })
+            if f.seed > 0.6 && may_attack(mut g, f) {
+                f.wait = 9.0
+                shoot(mut g, f.x, f.y + 8.0 * BODY, aim(g, f.x, f.y), 105.0, 3.0)
+            }
+        }
+        1 => {
+            f.vy = if f.t < 1.5 { 62.0 } else if f.t > 9.0 { 80.0 } else { 6.0 }
+            f.vx = std.f32.sin(f.t * 1.1 + f.seed * 6.0) * 46.0
+            if may_attack(mut g, f) {
+                f.phase += 1
+                f.wait = if f.phase % 3 == 0 { 1.5 } else { 0.18 }
+                fan(mut g, f.x, f.y + 20.0 * BODY, 2, 0.16, 125.0, 3.0)
+                play_at(mut g, CLIP_FOE_SHOT, f.x, 0.3, 0.1)
+            }
+        }
+        2 => {
+            f.vy = g.ground_px_s
+            if may_attack(mut g, f) {
+                f.wait = 1.6
+                fan(mut g, f.x, f.y + 6.0 * BODY, 1 + std.num.min(g.stage, 3) * 2, 0.22, 100.0, 3.0)
+                play_at(mut g, CLIP_FOE_SHOT, f.x, 0.3, 0.1)
+            }
+        }
+        12 => move_stalker(mut g, mut f, dt)
+        13 => move_spider(mut g, mut f)
+        14 => move_warlord(mut g, mut f)
+        15 => move_rider(mut g, mut f, dt)
+        16 => move_bomber(mut g, mut f)
+        17 => move_zombie(mut g, mut f, dt)
+        18 => move_mosquito(mut g, mut f, dt)
+        3 | 11 => {
+            f.vy = if f.t < 2.0 { 58.0 } else { 9.0 }
+            f.vx = std.f32.sin(f.t * 0.8) * 24.0
+            if may_attack(mut g, f) {
+                f.wait = 2.3
+                circle(mut g, f.x, f.y, 8 + std.num.min(g.stage, 3) * 3, f.t, 72.0, 3.4)
+                play_at(mut g, CLIP_FOE_SHOT, f.x, 0.35, 0.1)
+            }
+        }
+        4 => {
+            // Drops in, twitches, then leaps at you
+            if f.t < 0.9 {
+                f.vy = 75.0
+                f.vx = std.f32.sin(f.t * 22.0) * 40.0
+            } else if f.phase == 0 {
+                f.phase = 1
+                let a = aim(g, f.x, f.y)
+                f.vx = std.f32.cos(a) * 185.0
+                f.vy = std.f32.max(std.f32.sin(a), 0.4) * 185.0
+                play_at(mut g, CLIP_TEAR, f.x, 0.25, 0.2)
+            }
+        }
+        5 => {
+            f.vy = if f.t < 1.8 { 46.0 } else { 10.0 }
+            f.vx = (g.ship.x - f.x) * 0.22 + std.f32.sin(f.t * 1.7) * 24.0
+            if may_attack(mut g, f) {
+                f.wait = 2.1
+                circle(mut g, f.x, f.y + 4.0 * BODY, 10 + std.num.min(g.stage, 3) * 2, aim(g, f.x, f.y), 84.0, 3.4)
+                play_at(mut g, CLIP_SPLAT, f.x, 0.4, 0.15)
+            }
+        }
+        6 => {
+            f.vy = 64.0
+            f.vx = std.f32.cos(f.t * 2.1) * 250.0 * (if f.home_x > 192.0 { -1.0 } else { 1.0 })
+        }
+        7 => {
+            f.vy = 40.0
+            f.vx = std.f32.sin(f.t * 1.3 + f.seed * 6.0) * 18.0
+        }
+        8 => {
+            f.vy = 48.0 + std.f32.sin(f.t * 3.0) * 34.0
+            f.vx = std.f32.cos(f.t * 1.9 + f.seed) * 105.0 * (if f.home_x > 192.0 { -1.0 } else { 1.0 })
+            if may_attack(mut g, f) {
+                f.wait = 1.9
+                fan(mut g, f.x, f.y + 10.0 * BODY, 3, 0.2, 120.0, 3.4)
+                play_at(mut g, CLIP_FIREBALL, f.x, 0.4, 0.12)
+            }
+        }
+        9 => {
+            // Hangs and stares for most of a second, then charges
+            if f.phase == 0 {
+                f.vy = std.f32.max(120.0 - f.t * 130.0, 0.0)
+                f.vx = 0.0
+                f.wait = 1.35 - f.t
+                if f.t > 1.35 {
+                    f.phase = 1
+                    let a = aim(g, f.x, f.y)
+                    f.vx = std.f32.cos(a) * 300.0
+                    f.vy = std.f32.sin(a) * 300.0
+                    play_at(mut g, CLIP_SCREAM, f.x, 0.5, 0.12)
+                }
+            } else if g.rng.unit() < 0.8 {
+                add_bit(mut g, Bit { kind: BIT_FIRE, x: f.x + g.rng.signed() * 5.0, y: f.y - 4.0 * BODY, vx: - f.vx * 0.2, vy: - f.vy * 0.2, life: 0.4, span: 0.4, size: 6.0, color: 0xFFFF6010 })
+            }
+        }
+        10 => {
+            f.vy = if f.t < 2.2 { 52.0 } else { 7.0 }
+            f.vx = std.f32.sin(f.t * 0.9 + f.seed * 6.0) * 40.0
+            if may_attack(mut g, f) {
+                f.phase += 1
+                f.wait = 1.5
+                if f.phase % 2 == 0 { circle(mut g, f.x, f.y, 16, f.t, 88.0, 3.6) } else { fan(mut g, f.x, f.y + 16.0 * BODY, 7, 0.17, 128.0, 3.6) }
+                play_at(mut g, CLIP_FIREBALL, f.x, 0.6, 0.1)
+            }
+        }
+        _ => move_boss(mut g, mut f, dt)
+    }
+}
+
+/// It walks the nearest avenue, a step at a time, and empties its cannons left and right.
+priv fn move_stalker(mut g: Game, mut f: Foe, dt: f32) {
+    // Avenues lie 104 apart and slide with the ground
+    let first = 88.0 - g.terrain.cam
+    let lane = first + std.f32.round((f.home_x - first) / 104.0) * 104.0
+    f.vx = (std.f32.clamp(lane, 30.0, 354.0) - f.x) * 2.0
+    let step = std.f32.sin(f.t * 5.0)
+    f.vy = (if f.y < 70.0 { 34.0 } else { 9.0 }) + step * step * 12.0
+    if step > 0.0 && std.f32.sin((f.t - dt) * 5.0) <= 0.0 && f.y > 0.0 {
+        jolt(mut g, 0.05)
+        play_at(mut g, CLIP_STOMP, f.x, 0.4, 0.06)
+    }
+    if may_attack(mut g, f) {
+        f.phase += 1
+        let side: f32 = if f.phase % 2 == 0 { -13.0 } else { 13.0 }
+        shoot(mut g, f.x + side, f.y + 20.0 * BODY, aim(g, f.x + side, f.y + 20.0 * BODY), 138.0, 3.2)
+        // Eight rounds, then a pause to walk
+        f.wait = if f.phase % 8 == 0 { 1.7 } else { 0.13 }
+        play_at(mut g, CLIP_FOE_SHOT, f.x, 0.22, 0.08)
+    }
+}
+
+/// How long a spider tank shows its line of fire before it shoots along it.
+pub const SPIDER_AIM_S: f32 = 0.75
+
+/// It scuttles, stops, lays a line on you, holds it still, and fires straight down it.
+priv fn move_spider(mut g: Game, mut f: Foe) {
+    let cycle = std.f32.rem_euclid(f.t, 3.0)
+    f.vy = if f.t < 1.4 { 62.0 } else { 5.0 }
+    if cycle < 1.7 || f.y < 12.0 {
+        f.vx = std.f32.sin(f.t * 2.4 + f.seed * 6.0) * 120.0 + (192.0 - f.x) * 0.3
+        f.phase = 0
+        return
+    }
+    f.vx = 0.0
+    if f.phase == 0 {
+        // The line locks here. From now on it does not follow you
+        f.phase = 1
+        f.line = aim(g, f.x, f.y + 20.0 * BODY)
+        play_at(mut g, CLIP_LOCK, f.x, 0.4, 0.05)
+    }
+    if cycle > 1.7 + SPIDER_AIM_S && f.phase == 1 && g.mode is .Playing {
+        f.phase = 2
+        for q in 0..9u32 { shoot(mut g, f.x + std.f32.cos(f.line) * 8.0, f.y + 20.0 * BODY, f.line, 210.0 + q.to_f32() * 22.0, 3.2) }
+        play_at(mut g, CLIP_FIREBALL, f.x, 0.5, 0.05)
+        jolt(mut g, 0.08)
+    }
+}
+
+/// It stands off, throws an arc from its axe, then drops on you like a gate, and climbs back.
+priv fn move_warlord(mut g: Game, mut f: Foe) {
+    let cycle = std.f32.rem_euclid(f.t, 5.2)
+    if f.t < 1.8 {
+        f.vy = 50.0
+        f.vx = 0.0
+        return
+    }
+    if cycle > 3.2 && cycle < 3.9 {
+        // It rears back and lines up: this is the warning
+        f.vy = -16.0
+        f.vx = (g.ship.x - f.x) * 1.6
+        f.wait = 0.3
+    } else if cycle >= 3.9 && cycle < 4.4 {
+        f.vx = 0.0
+        f.vy = if f.y < 205.0 { 330.0 } else { 0.0 }
+        if f.phase != 9 {
+            f.phase = 9
+            play_at(mut g, CLIP_SCREAM, f.x, 0.6, 0.05)
+        }
+    } else if f.phase == 9 {
+        f.phase = 0
+        f.vy = 0.0
+        circle(mut g, f.x, f.y + 10.0 * BODY, 14, f.t, 92.0, 3.6)
+        play_at(mut g, CLIP_STOMP, f.x, 1.0, 0.05)
+        jolt(mut g, 0.35)
+    } else {
+        f.vy = (64.0 - f.y) * 1.1
+        f.vx = std.f32.sin(f.t * 0.9 + f.seed * 6.0) * 46.0
+        if may_attack(mut g, f) {
+            f.wait = 1.25
+            fan(mut g, f.x + 34.0 * BODY, f.y + 26.0 * BODY, 8, 0.15, 122.0, 3.6)
+            play_at(mut g, CLIP_FIREBALL, f.x, 0.5, 0.1)
+        }
+    }
+}
+
+/// It comes in high, then points itself at you. It steers badly, on purpose: step aside. Shot down, it still
+/// goes off where it is.
+priv fn move_rider(mut g: Game, mut f: Foe, dt: f32) {
+    if f.t < 0.8 {
+        f.vy = 70.0
+        f.vx = std.f32.sin(f.t * 9.0) * 30.0
+        return
+    }
+    if f.phase == 0 {
+        f.phase = 1
+        play_at(mut g, CLIP_SCREAM, f.x, 0.4, 0.2)
+    }
+    f.vy = std.f32.min(f.vy + 190.0 * dt, 230.0)
+    f.vx += std.f32.clamp((g.ship.x - f.x) * 2.0 - f.vx, -90.0, 90.0) * dt
+    add_bit(mut g, Bit { kind: BIT_FIRE, x: f.x, y: f.y - 20.0, vx: 0.0, vy: -40.0, life: 0.3, span: 0.3, size: 4.0, color: 0xFFFF8030 })
+    if f.y > 280.0 { f.life = 0.0 }
+}
+
+/// It crosses the sky and lays a line of bombs where you are going to be.
+priv fn move_bomber(mut g: Game, mut f: Foe) {
+    let side: f32 = if f.home_x > 192.0 { -1.0 } else { 1.0 }
+    f.vy = if f.t < 1.4 { 62.0 } else if f.t > 11.0 { -40.0 } else { 2.0 }
+    f.vx = std.f32.sin((f.t - 1.4) * 0.7) * 84.0 * side * (if f.t > 1.4 { 1.0 } else { 0.0 })
+    if may_attack(mut g, f) {
+        f.phase += 1
+        f.wait = if f.phase % 2 == 0 { 4.6 } else { 0.7 }
+        let y = std.f32.clamp(g.ship.y - 20.0 + (f.phase % 3).to_f32() * 22.0, 90.0, 262.0)
+        let at = f.x + g.rng.signed() * 20.0
+        if !drop_bomb(mut g, at, y) { fan(mut g, f.x, f.y + 10.0, 3, 0.2, 120.0, 3.0) }
+    }
+}
+
+/// It smells blood. Drops lying about come first, you come second, and each drop makes it bigger.
+priv fn move_zombie(mut g: Game, mut f: Foe, dt: f32) {
+    let to_x = g.ship.x
+    let to_y = g.ship.y
+    let best = ZOMBIE_SMELL_PX
+    let found: Option<u64> = .None
+    for i in 0..g.orbs.len() {
+        let o = g.orbs[i]
+        let d = std.f32.hypot(o.x - f.x, o.y - f.y)
+        if o.t > 0.4 && d < best {
+            best = d
+            found = .Some(i)
+            to_x = o.x
+            to_y = o.y
+        }
+    }
+    if found is .Some(i) && best < 13.0 && f.phase < 12 && f.y > 0.0 {
+        swap_drop(mut g.orbs, i)
+        f.phase += 1
+        f.life += 14.0
+        f.life_max = std.f32.max(f.life_max, f.life)
+        play_at(mut g, CLIP_CHEW, f.x, 0.3, 0.2)
+    }
+    let d = std.f32.max(std.f32.hypot(to_x - f.x, to_y - f.y), 1.0)
+    // A lurch, a rest, a lurch. Something to eat makes it hurry
+    let step = 0.45 + 0.55 * std.f32.abs(std.f32.sin(f.t * 3.4 + f.seed * 6.0))
+    let pace = (if found is .Some(_) { 88.0 } else { 52.0 }) * step
+    let k = 1.0 - std.f32.exp(-5.0 * dt)
+    f.vx += ((to_x - f.x) / d * pace - f.vx) * k
+    // The current carries it down past you: it never turns back
+    f.vy += (std.f32.max((to_y - f.y) / d * pace, 0.0) + 24.0 - f.vy) * k
+}
+
+/// It hovers, dives for your tank, and leaves with what it took. Kill it to get that back.
+priv fn move_mosquito(mut g: Game, mut f: Foe, dt: f32) {
+    if f.phase >= 100 {
+        f.vx += (if f.x < 192.0 { -260.0 } else { 260.0 }) * dt
+        f.vy = -70.0
+        if f.y < -40.0 { f.x = -200.0 }
+        return
+    }
+    let cycle = std.f32.rem_euclid(f.t + f.seed, 2.6)
+    if cycle < 1.7 || f.t < 1.2 {
+        let hover = 60.0 + f.seed * 60.0
+        f.vx = std.f32.cos(f.t * 5.0 + f.seed * 6.0) * 110.0 + (g.ship.x - f.x) * 0.6
+        f.vy = (hover - f.y) * 2.4 + std.f32.sin(f.t * 9.0) * 40.0
+        f.phase = 0
+    } else if f.phase == 0 {
+        f.phase = 1
+        let a = aim(g, f.x, f.y)
+        f.vx = std.f32.cos(a) * 270.0
+        f.vy = std.f32.sin(a) * 270.0
+        play_at(mut g, CLIP_TEAR, f.x, 0.35, 0.1)
+    }
+}
+
+/// A thief has reached you. It takes blood first, and only bites the hull of a ship with none.
+priv fn rob_ship(mut g: Game, i: u64) {
+    let f = g.foes[i]
+    if f.phase >= 100 { return }
+    let want = if f.kind == MOSQUITO { MOSQUITO_THEFT } else { ZOMBIE_THEFT }
+    let took = std.f32.min(want, g.ship.blood)
+    if !hurt_ship(mut g, if took >= want * 0.5 { 5.0 } else { RAM_HURT * 0.6 }, foe_name(f.kind)) { return }
+    g.ship.blood -= took
+    for q in 0..10u32 { splash(mut g, g.ship.x, g.ship.y, q.to_f32() * 0.63, 120.0, 0.4) }
+    play_at(mut g, CLIP_CHEW, f.x, 0.8, 0.1)
+    if f.kind == MOSQUITO {
+        // The phase holds what it carries
+        f.phase = 100 + took.to_u32()
+        g.foes[i] = f
+    } else {
+        f.phase = std.num.min(f.phase + (took / 1.7).to_u32(), 12)
+        g.foes[i] = f
+        hurt_foe(mut g, i, 60.0, true)
+    }
+}
+
+/// How many drops of living blood a thief gives back.
+priv fn loot(f: Foe) -> u32 {
+    match f.kind {
+        17 => f.phase * 2
+        18 => if f.phase >= 100 { (f.phase - 100) * 3 / 4 } else { 0 }
+        _ => 0
+    }
+}
+
+/// What a boss adds in its second form, on a clock of its own. Each asks for a different answer: step aside,
+/// find the gap, or keep moving.
+priv fn rage_attack(mut g: Game, mut f: Foe, dt: f32) {
+    if !(g.mode is .Playing) { return }
+    f.rage_wait -= dt
+    if f.rage_wait > 0.0 { return }
+    f.rage_wait = RAGE_GAP_S
+    match f.kind {
+        // Both wing guns at once, straight at you
+        19 => {
+            for i in 0..2u64 {
+                if use_arm(mut g, f, i) is .Some(at) { fan(mut g, at.0, at.1, 3, 0.11, 150.0, 3.2) }
+            }
+        }
+        // A wall of teeth with one gap, somewhere near you
+        20 => {
+            let gap = std.f32.clamp(g.ship.x + g.rng.signed() * 70.0, 40.0, 344.0)
+            for i in 0..19u32 {
+                let x = 12.0 + i.to_f32() * 20.0
+                if std.f32.abs(x - gap) > 27.0 { shoot(mut g, x, 10.0, 1.5708, 88.0, 3.4) }
+            }
+        }
+        // They come up all round you
+        21 => {
+            for q in 0..3u32 { spawn_foe(mut g, ZOMBIE, 60.0 + q.to_f32() * 132.0, -10.0) }
+            spawn_foe(mut g, MOSQUITO, f.x, f.y)
+        }
+        // One bomb close to you, and a rider
+        23 => {
+            let from = g.rng.range(40.0, 344.0)
+            let at = (from + g.ship.x) * 0.5
+            let y = g.ship.y
+            let _ = drop_bomb(mut g, at, y)
+            spawn_foe(mut g, RIDER, g.rng.range(40.0, 344.0), -30.0)
+        }
+        // Hammers: three lanes of falling slag, and the one you are in is always one of them
+        22 => {
+            for lane in 0..3u32 {
+                let x = if lane == 0 { g.ship.x } else { g.rng.range(24.0, 360.0) }
+                for q in 0..5u32 { shoot(mut g, x + g.rng.signed() * 3.0, 4.0 - 0.5 + q.to_f32() * 0.6 + 1.0, 1.5708, 128.0 + q.to_f32() * 17.0, 4.0) }
+            }
+        }
+        // Two rings, one turning into the holes of the other
+        _ => {
+            circle(mut g, f.x, f.y + 10.0 * BODY, 18, f.t, 92.0, 3.6)
+            circle(mut g, f.x, f.y + 10.0 * BODY, 18, f.t + 0.1745, 66.0, 3.6)
+        }
+    }
+    play_at(mut g, CLIP_FIREBALL, f.x, 0.6, 0.08)
+}
+
+/// Where a boss that appears at (x, y) meets the ground. It leans away from the middle, as buildings do.
+pub fn boss_foot(x: f32, y: f32) -> (f32, f32) { (192.0 + (x - 192.0) / (1.0 + BOSS_RISE), 144.0 + (y - 144.0) / (1.0 + BOSS_RISE)) }
+
+/// Bosses hold the top of the screen and cycle through attacks. Below half life they change.
+priv fn move_boss(mut g: Game, mut f: Foe, dt: f32) {
+    let rage = f.life < f.life_max * 0.5
+    let home: f32 = if f.kind == RED_KING || f.kind == IRON_EYE { 82.0 } else { 68.0 }
+    f.vy = (home + std.f32.sin(f.t * 1.3) * 7.0 - f.y) * 1.5
+    // What walks or wades is slower and swings less than what flies
+    let on_foot = boss_plan(f.kind).legs > 0
+    // Every leg it has lost makes it less nimble
+    let lost = if on_foot && g.rig.id == f.id { boss_plan(f.kind).legs - std.num.min(g.rig.legs_left(), boss_plan(f.kind).legs) } else { 0 }
+    let swing: f32 = if on_foot { 58.0 - lost.to_f32() * 9.0 } else { 86.0 }
+    f.vx = (192.0 + std.f32.sin(f.t * (if rage { 0.7 } else { 0.46 })) * swing - f.x) * 1.6
+    if rage && f.phase < 1000 {
+        // The change is the big moment of the fight: stop, tear, roar
+        f.phase = 1000
+        f.wait = 1.6
+        g.foe_shots.clear()
+        g.slow_t = SLOW_MOTION_S
+        jolt(mut g, 0.9)
+        burst_gore(mut g, f.x + 20.0 * BODY, f.y, 0.0, 110, 22, foe_spec(f.kind).metal)
+        if foe_spec(f.kind).metal { burst_fire(mut g, f.x, f.y, 40.0) }
+        splatter_glass(mut g, 8.0)
+        g.cues.push(Cue { clip: CLIP_ROAR, gain: 1.2, pitch: 1.15 })
+    }
+    if f.life < f.life_max * LAST_STAND_SHARE && f.phase < 5000 {
+        // The last stand: it is on fire and knows it
+        f.phase = 5000
+        f.wait = 1.1
+        g.foe_shots.clear()
+        g.slow_t = SLOW_MOTION_S * 0.7
+        jolt(mut g, 1.0)
+        for q in 0..4u32 { burst_fire(mut g, f.x + (q.to_f32() - 1.5) * 30.0, f.y + g.rng.signed() * 20.0, 26.0) }
+        burst_gore(mut g, f.x, f.y, 0.0, 90, 20, foe_spec(f.kind).metal)
+        g.cues.push(Cue { clip: CLIP_ROAR, gain: 1.3, pitch: 1.35 })
+    }
+    if in_last_stand(f) && g.rng.unit() < 0.5 {
+        let bx = f.x + g.rng.signed() * foe_radius(f.kind)
+        let by = f.y + g.rng.signed() * foe_radius(f.kind) * 0.6
+        let vx = g.rng.signed() * 20.0
+        add_bit(mut g, Bit { kind: BIT_FIRE, x: bx, y: by, vx, vy: -46.0, life: 0.6, span: 0.6, size: 7.0, color: 0xFFFF7020 })
+    }
+    if rage { rage_attack(mut g, mut f, dt) }
+    if f.t < BOSS_CARD_S || f.wait > 0.0 || !(g.mode is .Playing) { return }
+    f.phase += 1
+    // Six beats of attack, then a breath
+    let beat = (f.t * 0.42).to_u32() % 4
+    match f.kind {
+        19 => {
+            if rage {
+                shoot(mut g, f.x, f.y, f.t * 2.9, 96.0, 3.6)
+                shoot(mut g, f.x, f.y, f.t * 2.9 + 2.094, 96.0, 3.6)
+                shoot(mut g, f.x, f.y, f.t * 2.9 + 4.189, 96.0, 3.6)
+                f.wait = 0.085
+                if f.phase % 24 == 0 {
+                    fan(mut g, f.x, f.y + 12.0 * BODY, 5, 0.2, 130.0, 3.6)
+                    f.wait = 0.5
+                }
+            } else if beat < 2 {
+                if use_arm(mut g, f, (f.phase % 2).to_u64()) is .Some(at) { fan(mut g, at.0, at.1, 3, 0.15, 125.0, 3.0) }
+                f.wait = 0.42
+            } else {
+                circle(mut g, f.x, f.y + 20.0 * BODY, 18, f.t, 84.0, 3.4)
+                f.wait = 0.9
+            }
+            if f.phase % 3 == 0 { play_at(mut g, CLIP_FOE_SHOT, f.x, 0.35, 0.08) }
+        }
+        20 => {
+            // It retches: a loose spray that falls, or a ring of teeth
+            if beat < 2 {
+                for _ in 0..(if rage { 4u32 } else { 3u32 }) {
+                    if g.foe_shots.len() < 420 {
+                        g.foe_shots.push(FoeShot { x: f.x + g.rng.signed() * 16.0, y: f.y + 24.0 * BODY, vx: g.rng.signed() * 125.0, vy: g.rng.range(20.0, 95.0), r: 3.8, sag: 46.0 })
+                    }
+                }
+                f.wait = 0.16
+                if f.phase % 4 == 0 { play_at(mut g, CLIP_SPLAT, f.x, 0.4, 0.2) }
+            } else if beat == 2 {
+                circle(mut g, f.x, f.y + 18.0 * BODY, if rage { 26 } else { 20 }, f.t * 1.7, 92.0, 3.4)
+                f.wait = 0.72
+            } else {
+                if g.foes.len() < 9 {
+                    spawn_foe(mut g, if rage { SAC } else { TICK }, f.x - 40.0 * BODY, f.y + 10.0 * BODY)
+                    spawn_foe(mut g, TICK, f.x + 40.0 * BODY, f.y + 10.0 * BODY)
+                    play_at(mut g, CLIP_CHEW, f.x, 0.8, 0.1)
+                }
+                f.wait = 1.3
+            }
+        }
+        21 => {
+            // Sobs in slow waves, hands that sweep from both sides, and her children
+            if beat < 2 {
+                let sway = std.f32.sin(f.t * 1.6) * 0.5
+                for q in 0..(if rage { 9u32 } else { 7u32 }) { shoot(mut g, f.x, f.y - 6.0, 1.5708 + sway + (q.to_f32() - (if rage { 4.0 } else { 3.0 })) * 0.24, 82.0 + (q % 2).to_f32() * 26.0, 3.8) }
+                f.wait = 0.66
+                play_at(mut g, CLIP_SCREAM, f.x, 0.25, 0.1)
+            } else if beat == 2 {
+                if use_arm(mut g, f, (f.phase % 2).to_u64()) is .Some(at) { fan(mut g, at.0, at.1, 5, 0.18, 124.0, 3.6) }
+                f.wait = 0.42
+            } else {
+                if g.foes.len() < 9 {
+                    for q in 0..3u32 { spawn_foe(mut g, ZOMBIE, f.x + (q.to_f32() - 1.0) * 60.0, f.y + 26.0) }
+                    play_at(mut g, CLIP_SPLAT, f.x, 0.8, 0.1)
+                }
+                f.wait = 1.6
+            }
+        }
+        23 => {
+            // Volleys by hand, a snowstorm from one side, and the last word in artillery
+            if beat < 2 {
+                let arm = (f.phase % 2).to_u64()
+                if use_arm(mut g, f, arm) is .Some(at) { fan(mut g, at.0, at.1, if rage { 7 } else { 5 }, 0.13, 142.0, 3.4) }
+                f.wait = 0.5
+                play_at(mut g, CLIP_FOE_SHOT, f.x, 0.5, 0.05)
+            } else if beat == 2 {
+                let lean: f32 = if (f.t * 0.105).to_u32() % 2 == 0 { 0.34 } else { -0.34 }
+                shoot(mut g, g.rng.range(-20.0, 404.0), 3.0, 1.5708 + lean, 96.0, 3.2)
+                if rage { shoot(mut g, g.rng.range(-20.0, 404.0), 3.0, 1.5708 + lean, 120.0, 3.2) }
+                f.wait = 0.085
+            } else {
+                let (x, y) = (g.ship.x, g.ship.y)
+                let _ = drop_bomb(mut g, x, y)
+                circle(mut g, f.x, f.y, 16, f.t, 86.0, 3.6)
+                f.wait = 1.3
+                play_at(mut g, CLIP_FIREBALL, f.x, 0.7, 0.05)
+            }
+        }
+        22 => {
+            // The beam of a lighthouse, made of shots. Then drones, then both fists
+            if beat < 2 {
+                let sweep = 1.5708 + std.f32.sin(f.t * 1.25) * 1.15
+                shoot(mut g, f.x, f.y - 26.0 * BODY, sweep, 172.0, 3.4)
+                if rage { shoot(mut g, f.x, f.y - 26.0 * BODY, 3.1416 - sweep, 172.0, 3.4) }
+                f.wait = 0.075
+                if f.phase % 9 == 0 { play_at(mut g, CLIP_FOE_SHOT, f.x, 0.3, 0.05) }
+            } else if beat == 2 {
+                if g.foes.len() < 6 {
+                    for side in 0..2u32 { spawn_foe(mut g, if rage { SPIDER } else { DART }, if side == 0 { f.x - 90.0 * BODY } else { f.x + 90.0 * BODY }, f.y - 30.0 * BODY) }
+                }
+                circle(mut g, f.x, f.y - 26.0 * BODY, if rage { 24 } else { 18 }, f.t, 88.0, 3.6)
+                f.wait = 1.0
+            } else {
+                if use_arm(mut g, f, (f.phase % 2).to_u64()) is .Some(at) { fan(mut g, at.0, at.1, 7, 0.15, 118.0, 3.8) }
+                f.wait = 0.55
+                play_at(mut g, CLIP_FIREBALL, f.x, 0.5, 0.1)
+            }
+        }
+        _ => {
+            if beat == 0 {
+                fan(mut g, f.x, f.y + 44.0 * BODY, if rage { 11 } else { 7 }, 0.16, 135.0, 3.6)
+                f.wait = 0.62
+            } else if beat == 1 {
+                for arm in 0..(if rage { 5u32 } else { 4u32 }) { shoot(mut g, f.x, f.y + 6.0 * BODY, f.t * 2.2 + arm.to_f32() * (if rage { 1.2566 } else { 1.5708 }), 98.0, 3.6) }
+                f.wait = 0.1
+            } else if beat == 2 {
+                if g.foes.len() < 7 {
+                    spawn_foe(mut g, SKULL, f.x - 86.0 * BODY, f.y - 20.0 * BODY)
+                    spawn_foe(mut g, SKULL, f.x + 86.0 * BODY, f.y - 20.0 * BODY)
+                    play_at(mut g, CLIP_SCREAM, f.x, 0.6, 0.1)
+                }
+                circle(mut g, f.x, f.y + 20.0 * BODY, 16, f.t, 80.0, 3.6)
+                f.wait = 1.1
+            } else {
+                // Tears of fire from both eyes, crossing
+                shoot(mut g, f.x - 21.0 * BODY, f.y - 6.0 * BODY, 1.5708 + std.f32.sin(f.t * 3.4) * 0.8, 150.0, 3.6)
+                shoot(mut g, f.x + 21.0 * BODY, f.y - 6.0 * BODY, 1.5708 - std.f32.sin(f.t * 3.4) * 0.8, 150.0, 3.6)
+                f.wait = 0.09
+            }
+            if f.phase % 5 == 0 { play_at(mut g, CLIP_FIREBALL, f.x, 0.5, 0.1) }
+        }
+    }
+}
+
+pub fn hurt_foe(mut g: Game, i: u64, amount: f32, blow: bool) {
+    let f = g.foes[i]
+    if f.life <= 0.0 { return }
+    let before = f.life
+    f.life -= amount
+    if blow {
+        f.flash = HIT_FLASH_S
+        if f.kind < WARDEN { f.push = std.f32.min(f.push + 26.0, 70.0) }
+        if g.rng.unit() < 0.4 { play_at(mut g, if foe_bleeds(f.kind) { CLIP_WET_HIT } else { CLIP_HIT }, f.x, 0.2, 0.12) }
+    }
+    g.foes[i] = f
+    if f.kind >= WARDEN && f.life > 0.0 { bleed_boss(mut g, f, before) }
+}
+
+/// Opens a wound for every twentieth of its life a boss has just lost. Living blood runs down towards you, so
+/// a long fight earns you a nova.
+priv fn bleed_boss(mut g: Game, f: Foe, before: f32) {
+    let share = f.life_max * BOSS_BLEED_SHARE
+    let wounds = std.f32.ceil(before / share).to_u32() - std.f32.ceil(f.life / share).to_u32()
+    let spec = foe_spec(f.kind)
+    for _ in 0..wounds {
+        let x = f.x + g.rng.signed() * spec.r * 0.8
+        let y = f.y + g.rng.range(0.0, spec.r * 0.6)
+        for _ in 0..BOSS_BLEED_ORBS {
+            // Down and a little out, never up behind the boss
+            let a = 1.5708 + g.rng.signed() * 0.9
+            let v = g.rng.range(110.0, 230.0)
+            if g.orbs.len() < 160 { g.orbs.push(Orb { x, y, vx: std.f32.cos(a) * v, vy: std.f32.sin(a) * v }) }
+        }
+        burst_gore(mut g, x, y, 0.0, 16, 3, spec.metal && f.phase < 1000)
+        g.score += spec.score / 40
+        play_at(mut g, CLIP_SPLAT, x, 0.6, 0.15)
+        jolt(mut g, 0.12)
+    }
+}
+
+priv fn kill_foe(mut g: Game, f: Foe) {
+    let spec = foe_spec(f.kind)
+    let boss = f.kind >= WARDEN
+    let big = spec.life > 300.0
+    g.kills += 1
+    g.stage_kills += 1
+    g.chain += 1
+    g.stage_best = std.num.max(g.stage_best, g.chain)
+    g.chain_t = 1.8
+    let worth = spec.score * (10 + std.num.min(g.chain, 40).to_u64()) / 10
+    g.score += worth
+    if spec.score >= 400 && g.popups.len() < 12 { g.popups.push(Popup { x: f.x, y: std.f32.max(f.y, 30.0), score: worth }) }
+    burst_gore(mut g, f.x, f.y, f.vy, spec.gore, 2 + spec.gore / 6, spec.metal)
+    if spec.metal || boss { burst_fire(mut g, f.x, f.y, spec.r * 1.5) }
+    if g.feel.gore { g.terrain.stain_splat(f.x, f.y, spec.r * (0.35 + g.gore() * 0.6), f.vx * 0.002, f.vy * 0.002) }
+    for _ in 0..spec.blood {
+        let a = g.rng.unit() * 6.283
+        let v = g.rng.range(30.0, 130.0)
+        if g.orbs.len() < 160 { g.orbs.push(Orb { x: f.x, y: f.y, vx: std.f32.cos(a) * v, vy: std.f32.sin(a) * v }) }
+    }
+    jolt(mut g, if boss { 1.0 } else if big { 0.45 } else { 0.07 })
+    for _ in 0..loot(f) {
+        let a = g.rng.unit() * 6.283
+        let v = g.rng.range(40.0, 150.0)
+        if g.orbs.len() < 160 { g.orbs.push(Orb { x: f.x, y: f.y, vx: std.f32.cos(a) * v, vy: std.f32.sin(a) * v }) }
+    }
+    if boss { freeze(mut g, HIT_STOP_BOSS_S) } else if big { freeze(mut g, HIT_STOP_BIG_S) } else { freeze(mut g, HIT_STOP_SMALL_S) }
+    if big { splatter_glass(mut g, 4.0 + g.gore() * 8.0) }
+    play_at(mut g, if spec.metal { CLIP_BOOM } else { CLIP_SPLAT }, f.x, if big { 1.0 } else if spec.metal && !is_lofi(g.feel.sounds) { 0.8 } else { 0.55 }, 0.12)
+    match f.kind {
+        3 | 11 => drop_organs(mut g, f.x, f.y)
+        // A walker's reactor goes last
+        15 => detonate(mut g, f.x, std.f32.min(f.y, 270.0), BOMB_R_PX * 0.8)
+        12 | 13 => circle(mut g, f.x, f.y, 8, f.seed * 6.0, 70.0, 3.4)
+        // The sac takes revenge: slow shots, all round, with room to slip through
+        7 => circle(mut g, f.x, f.y, 9, f.seed * 6.0, 66.0, 3.6)
+        _ => {}
+    }
+    if boss {
+        g.slow_t = SLOW_MOTION_S * 1.6
+        g.foe_shots.clear()
+        g.boss_dead_t = 0.001
+        for o in mut g.foes { o.life = 0.0 }
+        g.bombs.clear()
+        g.stage_best = std.num.max(g.stage_best, g.chain)
+        g.fallen = .Some(Fallen { foe: f })
+        g.cues.push(Cue { clip: CLIP_ROAR, gain: 1.3, pitch: 0.75 })
+    }
+}
+
+/// Drops one organ that may be taken at once. False if there is none left to grow.
+pub fn drop_one_organ(mut g: Game, x: f32, y: f32) -> bool {
+    let open: Vec<u32> = []
+    for kind in 0..5u32 { if organ_level(g.organs, kind) < 2 { open.push(kind) } }
+    if open.len() == 0 { return false }
+    let kind = open[g.rng.next().to_u64() % open.len()]
+    g.drops.push(OrganDrop { kind, x: std.f32.clamp(x, 40.0, 344.0), y: std.f32.clamp(y, 40.0, ORGAN_REST_Y_PX) })
+    true
+}
+
+/// Drops two different organs side by side, never so low that their labels cannot be read. Taking one
+/// kills the other.
+pub fn drop_organs(mut g: Game, x: f32, y: f32) {
+    let open: Vec<u32> = []
+    for kind in 0..5u32 {
+        if organ_level(g.organs, kind) < 2 { open.push(kind) }
+    }
+    if open.len() == 0 { return }
+    g.pair_id += 1
+    let first = (g.rng.next().to_u64()) % open.len()
+    let cx = std.f32.clamp(x, 60.0, 324.0)
+    let y = std.f32.min(y, ORGAN_REST_Y_PX)
+    g.drops.push(OrganDrop { kind: open[first], x: if open.len() > 1 { cx - 32.0 } else { cx }, y, pair: g.pair_id })
+    if open.len() > 1 {
+        let skip = 1 + (g.rng.next().to_u64()) % (open.len() - 1)
+        g.drops.push(OrganDrop { kind: open[(first + skip) % open.len()], x: cx + 32.0, y, pair: g.pair_id })
+    }
+}

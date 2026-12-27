@@ -1,0 +1,46 @@
+/// The whole picture, drawn by several cores at once. Each draws the full scene into a band of rows, and
+/// the bands are laid under one another.
+namespace bloodrun
+
+/// More bands spread the work better; each one also repeats the sums that every band needs.
+priv const BANDS: i32 = 8
+
+priv struct Band { canvas: Canvas, first: i32, end: i32 }
+
+pub struct Screen { bands: Vec<Band>, lights: LightMap, pub px: Vec<u32> }
+
+pub fn Screen.new() -> Screen { Screen.with_bands(BANDS) }
+
+pub fn Screen.with_bands(count: i32) -> Screen {
+    let bands: Vec<Band> = []
+    for n in 0..count {
+        // Even rows only, so a world row is never split
+        let first = PIXEL_H * n / count / RES * RES
+        let end = PIXEL_H * (n + 1) / count / RES * RES
+        bands.push(Band { canvas: Canvas.new(PIXEL_W, end - first + GLASS_MARGIN * 2), first, end })
+    }
+    Screen { bands: move bands, lights: LightMap.new(), px: Vec.filled((PIXEL_W * PIXEL_H).to_u64(), 0xFF000000) }
+}
+
+/// Rows drawn beyond each edge of a band while the glass is wet, because it can show what lies there.
+priv const GLASS_MARGIN: i32 = 16
+
+pub fn Screen.draw(mut s: Screen, g: Game, art: Art) needs { std.tasks.Tasks } {
+    let margin = if g.lens.is_dry() { 0 } else { GLASS_MARGIN }
+    gather_lights(g, mut s.lights)
+    let lights: view LightMap = s.lights
+    std.tasks.par_for_chunks_mut(mut s.bands, 1) { _, mut part =>
+        for b in mut part {
+            b.canvas.h = PIXEL_H
+            b.canvas.top = std.num.max(b.first - margin, 0)
+            b.canvas.low = std.num.min(b.end + margin, PIXEL_H)
+            draw_lit(g, art, lights, mut b.canvas)
+        }
+    }
+    for b in s.bands {
+        let from = b.canvas.index(0, b.first)
+        let count = ((b.end - b.first) * PIXEL_W).to_u64()
+        let at = (b.first * PIXEL_W).to_u64()
+        let _ = std.slice.copy_from(mut s.px.slice_mut(at, at + count), b.canvas.px.view_of()[from..from + count])
+    }
+}

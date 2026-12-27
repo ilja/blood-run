@@ -1,0 +1,15 @@
+/// `bloodrun`: a vertical shooter. The game, the renderer and the synth are Blood; `native/` is a thin
+/// macOS host for the window, held keys, gamepad and speakers.
+Package {
+    name: "bloodrun"
+    entry: "bloodrun.main"
+    toolchain: "0.0.24"
+    ffi: Ffi {
+        symbols: ["br_*", "web_*"]
+        macos: Link {
+            c_sources: ["native/host_mac.m"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "Metal", "QuartzCore", "AudioToolbox", "GameController"]
+        }
+    }
+}

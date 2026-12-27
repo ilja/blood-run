@@ -1,0 +1,28 @@
+/// Writes every sprite to one image, to judge the art without playing.
+namespace bloodrun.sheet
+
+pub fn main() fails { std.sys.IoError } {
+    let art = bloodrun.bake_art()
+    let c = bloodrun.Canvas.new(2400, 1860)
+    for i in 0..c.px.len() { c.px[i] = 0xFF3A3A40 }
+    let kinds: [bloodrun.Organs; 6] = [
+        bloodrun.Organs {}, bloodrun.Organs { eye: 1 }, bloodrun.Organs { eye: 1, bone: 1 }, bloodrun.Organs { eye: 1, bone: 1, maw: 1 },
+        bloodrun.Organs { eye: 1, bone: 1, maw: 1, tentacle: 1, heart: 1 }, bloodrun.Organs { eye: 2, bone: 2, maw: 2, tentacle: 2, heart: 2 },
+    ]
+    for i in 0..6u64 {
+        let ship = bloodrun.bake_ship(kinds[i])
+        for f in 0..2u64 { c.blit(ship[f * 2], 40.0 + i.to_f32() * 70.0, 40.0 + f.to_f32() * 64.0, 0, 0) }
+    }
+    let x: f32 = 480.0
+    for k in 0..12u64 {
+        for f in 0..2u64 { c.blit(art.foes[k * 4 + f * 2], x + (k % 9).to_f32() * 80.0, 45.0 + (k / 9).to_f32() * 160.0 + f.to_f32() * 78.0, 0, 0) }
+    }
+    for k in 0..3u64 {
+        for f in 0..4u64 { c.blit(art.foes[(12 + k) * 4 + f], 120.0 + f.to_f32() * 210.0, 380.0 + k.to_f32() * 150.0, 0, 0) }
+    }
+    for k in 0..8u64 { c.blit(art.gibs[k], 30.0 + k.to_f32() * 30.0, 190.0, 0, 0) }
+    for k in 0..5u64 { c.blit(art.organs[k], 30.0 + k.to_f32() * 40.0, 230.0, 0, 0) }
+    for k in 0..12u64 { c.blit(art.props[k], 60.0 + k.to_f32() * 90.0, 850.0, 0, 0) }
+    c.blit(art.canister, 300.0, 230.0, 0, 0)
+    provide { std.sys.Host } { bloodrun.write_ppm(c, "out/sheet.ppm")? }
+}

@@ -1,0 +1,191 @@
+/// Blood on the glass between you and the game. It is a thin film with thickness: thick drops hang, slide
+/// and join, leave a trail that drains and dries, and bend the picture behind them.
+namespace bloodrun
+
+priv const FILM_W: i32 = 384
+priv const FILM_H: i32 = 288
+priv const DROPS_MAX: u64 = 46
+/// The furthest the glass can shift what is behind it, in device pixels.
+pub const GLASS_BEND: i32 = 14
+
+@derive(Copy)
+priv struct GlassDrop { x: f32, y: f32, r: f32, vy: f32 = 0.0, t: f32 = 0.0, seed: f32 }
+
+/// A piece of someone, sliding down the glass.
+@derive(Copy)
+pub struct GlassGib { pub kind: u32, pub x: f32, pub y: f32, pub angle: f32, pub t: f32 = 0.0, pub vy: f32 = 0.0 }
+
+pub struct Lens {
+    film: Vec<f32>
+    drops: Vec<GlassDrop>
+    pub gibs: Vec<GlassGib>
+    /// How many more hits the glass takes right now. It refills with time, so a crowd cannot blind you.
+    room: f32
+}
+
+pub fn Lens.new() -> Lens { Lens { film: Vec.filled((FILM_W * FILM_H).to_u64(), 0.0), drops: [], gibs: [], room: 10.0 } }
+
+pub fn Lens.wipe(mut l: Lens) {
+    for f in mut l.film { f = 0.0 }
+    l.drops.clear()
+    l.gibs.clear()
+}
+
+/// Whether nothing at all is on the glass, not even a drying skin.
+pub fn Lens.is_dry(l: Lens) -> bool { l.is_clean() && l.room >= 10.0 }
+
+pub fn Lens.is_clean(l: Lens) -> bool { l.drops.len() == 0 && l.gibs.len() == 0 }
+
+/// Raises the film to a dome of height `top` and radius `r`.
+priv fn dome(mut l: Lens, x: f32, y: f32, r: f32, top: f32) {
+    let y0 = std.num.max((y - r).to_i32(), 0)
+    let y1 = std.num.min((y + r).to_i32() + 2, FILM_H)
+    let x0 = std.num.max((x - r).to_i32(), 0)
+    let x1 = std.num.min((x + r).to_i32() + 2, FILM_W)
+    for yy in y0..y1 {
+        for xx in x0..x1 {
+            let dx = xx.to_f32() - x
+            let dy = yy.to_f32() - y
+            let q = 1.0 - (dx * dx + dy * dy) / (r * r)
+            if q > 0.0 {
+                let i = (yy * FILM_W + xx).to_u64()
+                l.film[i] = std.f32.max(l.film[i], std.f32.sqrt(q) * top)
+            }
+        }
+    }
+}
+
+/// A drop of radius `r` hits the glass: a splat, spokes thrown outwards, and a bead that will run.
+pub fn Lens.hit(mut l: Lens, mut rng: Rng, x: f32, y: f32, r: f32) {
+    if l.room < 1.0 || x < -6.0 || y < -6.0 || x > 390.0 || y > 294.0 { return }
+    l.room -= 1.0
+    dome(mut l, x, y, r * 1.5, 0.75)
+    let spokes = 5 + (rng.unit() * 6.0).to_u32()
+    for i in 0..spokes {
+        let a = i.to_f32() / spokes.to_f32() * 6.283 + rng.signed() * 0.4
+        let far = r * rng.range(1.4, 3.4)
+        for k in 0..6u32 {
+            let q = k.to_f32() / 5.0
+            dome(mut l, x + std.f32.cos(a) * far * q, y + std.f32.sin(a) * far * q, std.f32.max(r * 0.42 * (1.0 - q * 0.7), 0.9), 0.5)
+        }
+        if l.drops.len() < DROPS_MAX { l.drops.push(GlassDrop { x: x + std.f32.cos(a) * far, y: y + std.f32.sin(a) * far, r: std.f32.max(r * rng.range(0.16, 0.4), 0.9), seed: rng.unit() * 90.0 }) }
+    }
+    if l.drops.len() < DROPS_MAX { l.drops.push(GlassDrop { x, y, r, seed: rng.unit() * 90.0 }) }
+}
+
+/// Something solid hits the glass, sticks for a moment, and slides off.
+pub fn Lens.smack(mut l: Lens, mut rng: Rng, kind: u32, x: f32, y: f32) {
+    if l.gibs.len() >= 2 { return }
+    l.room = std.f32.max(l.room, 1.0)
+    l.hit(mut rng, x, y, 9.0)
+    l.gibs.push(GlassGib { kind, x, y, angle: rng.signed() * 1.6 })
+}
+
+pub fn Lens.step(mut l: Lens, dt: f32) {
+    l.room = std.f32.min(l.room + dt * 7.0, 10.0)
+    if l.is_clean() && l.room >= 10.0 { return }
+    let dry = std.f32.exp(-0.75 * dt)
+    for f in mut l.film {
+        // Thick blood drains fast to a skin; the skin dries slowly
+        if f > 0.34 { f = std.f32.max(f - dt * 1.9, 0.34) } else if f > 0.0 { f = if f < 0.03 { 0.0 } else { f * dry } }
+    }
+    let i: u64 = 0
+    while i < l.drops.len() {
+        let d = l.drops[i]
+        d.t += dt
+        // Small beads cling. Heavy ones creep, stick, then let go in a rush
+        let grip = smooth_noise(d.seed, d.t * 2.6, 91)
+        let want = if d.r > 1.7 && grip > 0.36 { (d.r - 1.4) * 30.0 * (grip + 0.3) } else { 0.0 }
+        d.vy += (want - d.vy) * (1.0 - std.f32.exp(-7.0 * dt))
+        d.x += (smooth_noise(d.y * 0.07, d.seed, 92) - 0.5) * d.vy * dt * 0.9
+        d.y += d.vy * dt
+        // Running leaves some of the drop behind as a trail
+        d.r -= d.vy * dt * 0.011 + dt * 0.06
+        dome(mut l, d.x, d.y, d.r, 0.55 + std.f32.min(d.r * 0.09, 0.45))
+        dome(mut l, d.x, d.y - d.r * 0.7, d.r * 0.62, 0.55)
+        let n = i + 1
+        while n < l.drops.len() {
+            let o = l.drops[n]
+            let dx = o.x - d.x
+            let dy = o.y - d.y
+            if dx * dx + dy * dy < (d.r + o.r) * (d.r + o.r) * 0.5 && d.vy + o.vy > 2.0 {
+                d.r = std.f32.min(std.f32.sqrt(d.r * d.r + o.r * o.r), 8.0)
+                swap_drop(mut l.drops, n)
+            } else { n += 1 }
+        }
+        if d.r < 0.8 || d.y > 298.0 || d.t > 8.0 {
+            swap_drop(mut l.drops, i)
+        } else {
+            l.drops[i] = d
+            i += 1
+        }
+    }
+    let k: u64 = 0
+    while k < l.gibs.len() {
+        let g = l.gibs[k]
+        g.t += dt
+        if g.t > 0.45 { g.vy += (70.0 + g.t * 60.0) * dt * (0.4 + smooth_noise(g.t * 4.0, g.x, 93)) }
+        g.y += g.vy * dt
+        g.angle += g.vy * dt * 0.006
+        dome(mut l, g.x, g.y - 6.0, 7.0, 0.42)
+        if g.y > 316.0 { swap_drop(mut l.gibs, k) } else {
+            l.gibs[k] = g
+            k += 1
+        }
+    }
+}
+
+/// Bends and reddens the picture through the film. The glass stays clear around (keep_x, keep_y), the ship.
+pub fn Lens.draw(l: Lens, art: Art, mut c: Canvas, keep_x: f32, keep_y: f32) {
+    if l.is_dry() { return }
+    // Bend a copy, so what one pixel shows never depends on which was drawn first
+    c.under.clear()
+    c.under.append_copy(c.px)
+    for y in c.top / RES..std.num.min((c.low + 1) / RES, FILM_H - 1) {
+        for x in 0..FILM_W - 1 {
+            let i = (y * FILM_W + x).to_u64()
+            let a = l.film[i]
+            let b = l.film[i + 1]
+            let e = l.film[i + FILM_W.to_u64()]
+            let f = l.film[i + FILM_W.to_u64() + 1]
+            if a + b + e + f > 0.1 {
+                let kx = x.to_f32() - keep_x
+                let ky = y.to_f32() - keep_y
+                let clear = std.f32.clamp((kx * kx + ky * ky - 500.0) / 1800.0, 0.12, 1.0)
+                let gx = (b + f - a - e) * 0.5
+                let gy = (e + f - a - b) * 0.5
+                let shine = - (gx * 0.55 + gy * 0.83)
+                let ox = std.num.clamp((gx * -26.0).to_i32(), - GLASS_BEND, GLASS_BEND)
+                let oy = std.num.clamp((gy * -26.0).to_i32(), - GLASS_BEND, GLASS_BEND)
+                for q in 0..4i32 {
+                    let u = (q & 1).to_f32() * 0.5
+                    let v = (q >> 1).to_f32() * 0.5
+                    let t = (a * (1.0 - u) + b * u) * (1.0 - v) + (e * (1.0 - u) + f * u) * v
+                    if t > 0.03 {
+                        let px = x * 2 + (q & 1)
+                        let py = y * 2 + (q >> 1)
+                        let from = c.index(std.num.clamp(px + ox, 0, c.w - 1), std.num.clamp(py + oy, c.top, c.low - 1))
+                        let tone = mix_rgb(0xFFB01420, 0xFF3A0208, weight(t * 0.95))
+                        let col = mix_rgb(c.under[from], tone, weight(std.f32.min(t * 1.35, 0.8) * clear))
+                        // Only wet, thick blood gleams; a dry skin is dull
+                        let wet = std.f32.clamp((t - 0.3) * 3.4, 0.0, 1.0)
+                        if shine > 0.07 { col = add_rgb(col, scale_rgb(0xFFFFE8E0, weight(std.f32.min((shine - 0.07) * 2.6, 0.8) * clear * wet))) }
+                        if shine < -0.1 { col = add_rgb(col, scale_rgb(0xFFFF3020, weight(std.f32.min((- shine - 0.1) * 1.2, 0.4) * clear * wet))) }
+                        c.px[c.index(px, py)] = col
+                    }
+                }
+            }
+        }
+    }
+    for g in l.gibs {
+        let squash = 1.0 + std.f32.exp(- g.t * 14.0) * 0.5
+        c.shadow(art.gibs[g.kind.to_u64()], g.x + 3.0, g.y + 4.0, 190)
+        c.blit_pose(art.gibs[g.kind.to_u64()], g.x, g.y, Pose { angle: g.angle, sx: 2.7 * squash, sy: 2.7 / squash })
+        if g.kind == GIB_EYE {
+            // Even here it finds you
+            let (ex, ey) = gib_eye_spot(g.x, g.y, g.angle, 2.7)
+            let (lx, ly) = look_towards(ex, ey, keep_x, keep_y)
+            c.eyeball(ex, ey, 14.6, lx, ly, 0xFF7A5A20, 0.0)
+        }
+    }
+}

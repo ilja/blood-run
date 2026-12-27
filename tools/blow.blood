@@ -1,0 +1,23 @@
+/// The music of hell with a small explosion after 2 seconds, a large one after 6, and six small ones in a row
+/// after 12: to measure whether blows land.
+namespace bloodrun.blow
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("out")?
+        let art = bloodrun.bake_art()
+        let m = bloodrun.Mixer.new()
+        assert m.load_recordings("assets/recordings.bin")
+        let g = bloodrun.Game.new(5)
+        bloodrun.start_run(mut g, art, bloodrun.WORLD_HELL)
+        g.stage_t = 20.0
+        let b = std.bytes.Bytes.new()
+        for n in 0..960u32 {
+            if n == 120 { g.cues.push(bloodrun.Cue { clip: bloodrun.CLIP_BOOM, gain: 0.8 }) }
+            if n == 360 { g.cues.push(bloodrun.Cue { clip: bloodrun.CLIP_BLAST, gain: 1.0 }) }
+            if n >= 720 && n < 780 && n % 10 == 0 { g.cues.push(bloodrun.Cue { clip: bloodrun.CLIP_BOOM, gain: 0.8 }) }
+            for x in m.mix(mut g, 800) { b.push_u32_le(x.to_bits()) }
+        }
+        std.sys.Fs.write("out/blow.f32", std.bytes.Bytes.into_vec(move b))?
+    }
+}

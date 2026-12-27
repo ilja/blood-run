@@ -1,0 +1,565 @@
+/// Bakes sprites from solid shapes. Shapes go into a height map with a material per pixel; `Bake.finish`
+/// lights that map and squeezes it into dithered colour ramps, like the pre-rendered sprites of the 1990s.
+namespace bloodrun
+
+pub const MAT_STEEL: u8 = 0
+pub const MAT_GUNMETAL: u8 = 1
+pub const MAT_FOE_HULL: u8 = 2
+pub const MAT_FLESH: u8 = 3
+pub const MAT_GORE: u8 = 4
+pub const MAT_BONE: u8 = 5
+pub const MAT_DEVIL: u8 = 6
+pub const MAT_HORN: u8 = 7
+pub const MAT_GLASS: u8 = 8
+pub const MAT_LAVA: u8 = 9
+pub const MAT_WHITE_OF_EYE: u8 = 10
+pub const MAT_IRIS: u8 = 11
+pub const MAT_BLACK: u8 = 12
+pub const MAT_BRASS: u8 = 13
+pub const MAT_ROT: u8 = 14
+pub const MAT_STONE: u8 = 15
+pub const MAT_THRUST: u8 = 16
+pub const MAT_CYAN: u8 = 17
+pub const MAT_PINK: u8 = 18
+pub const MAT_AMBER: u8 = 19
+pub const MAT_MATTE: u8 = 20
+pub const MAT_CHROME: u8 = 21
+pub const MAT_CABLE: u8 = 22
+pub const MAT_SKIN: u8 = 23
+pub const MAT_HAZARD: u8 = 24
+pub const MAT_TANK: u8 = 25
+pub const MAT_CONCRETE: u8 = 26
+/// Molten metal, violet the way the foundry likes it.
+pub const MAT_SLAG: u8 = 27
+pub const MAT_SNOW: u8 = 28
+pub const MAT_ICE: u8 = 29
+pub const MAT_SMOKE: u8 = 30
+pub const MAT_COAT: u8 = 31
+/// Moss, mud and weed: teal and brown, never the green of a shot.
+pub const MAT_BOG: u8 = 32
+/// Skin that has been in the water for years.
+pub const MAT_DROWNED: u8 = 33
+/// Saint Io: living skin, lips, hair, linen, and the gold in her.
+pub const MAT_PALE: u8 = 34
+pub const MAT_LIPS: u8 = 35
+pub const MAT_HAIR: u8 = 36
+pub const MAT_LINEN: u8 = 37
+pub const MAT_GOLD: u8 = 38
+pub const MAT_TILE: u8 = 39
+
+// What a surface is covered in.
+priv const PLAIN: u8 = 0
+priv const PANELS: u8 = 1
+priv const VEINS: u8 = 2
+priv const CRACKS: u8 = 3
+priv const MIRROR: u8 = 4
+priv const STRIPES: u8 = 5
+
+/// A colour ramp and how the surface behaves. `rough` is noise in the light, `shine` is wetness.
+@derive(Copy)
+priv struct Material { dark: u32, mid: u32, light: u32, shine: f32, rough: f32, emits: bool = false, skin: u8 = 0 }
+
+priv const MATERIALS: [Material; 40] = [
+    Material { dark: 0x141C30, mid: 0x5C7396, light: 0xE6F2FF, shine: 0.7, rough: 0.05, skin: PANELS },
+    Material { dark: 0x0E1016, mid: 0x3E4654, light: 0xA8B4C4, shine: 0.6, rough: 0.08, skin: PANELS },
+    Material { dark: 0x1A1420, mid: 0x6A5468, light: 0xE0C0A8, shine: 0.5, rough: 0.08, skin: PANELS },
+    Material { dark: 0x3A0A14, mid: 0xB4505A, light: 0xFFC8B4, shine: 0.7, rough: 0.22, skin: VEINS },
+    Material { dark: 0x240206, mid: 0x9A1018, light: 0xFF6050, shine: 1.1, rough: 0.25, skin: VEINS },
+    Material { dark: 0x3A2A20, mid: 0xB8A080, light: 0xFFF6DC, shine: 0.3, rough: 0.14, skin: CRACKS },
+    Material { dark: 0x2A0408, mid: 0xA82018, light: 0xFF9058, shine: 0.6, rough: 0.16, skin: VEINS },
+    Material { dark: 0x0C080A, mid: 0x4A3A34, light: 0xD8C8A8, shine: 0.6, rough: 0.12, skin: CRACKS },
+    Material { dark: 0x0A3A5A, mid: 0x30B8E0, light: 0xF0FFFF, shine: 1.2, rough: 0.0 },
+    Material { dark: 0xC02800, mid: 0xFF8A10, light: 0xFFF8A0, shine: 0.0, rough: 0.3, emits: true },
+    Material { dark: 0x5A2828, mid: 0xD8C0B0, light: 0xFFFFFF, shine: 1.2, rough: 0.05 },
+    Material { dark: 0x401000, mid: 0xE07810, light: 0xFFE850, shine: 0.8, rough: 0.1, emits: true },
+    Material { dark: 0x040204, mid: 0x120810, light: 0x6A5868, shine: 1.0, rough: 0.0 },
+    Material { dark: 0x3A2008, mid: 0xB08030, light: 0xFFEC9A, shine: 0.8, rough: 0.06 },
+    Material { dark: 0x141C08, mid: 0x6A7A30, light: 0xDCE880, shine: 0.7, rough: 0.25, skin: VEINS },
+    Material { dark: 0x101014, mid: 0x4C4A52, light: 0xA8A4A8, shine: 0.1, rough: 0.2, skin: PANELS },
+    Material { dark: 0x2060FF, mid: 0x70D0FF, light: 0xFFFFFF, shine: 0.0, rough: 0.1, emits: true },
+    Material { dark: 0x0060A0, mid: 0x18E0F0, light: 0xE8FFFF, shine: 0.0, rough: 0.0, emits: true },
+    Material { dark: 0x900050, mid: 0xFF2890, light: 0xFFD8F0, shine: 0.0, rough: 0.0, emits: true },
+    Material { dark: 0xA04000, mid: 0xFFB020, light: 0xFFF8C0, shine: 0.0, rough: 0.0, emits: true },
+    Material { dark: 0x06080E, mid: 0x262C3A, light: 0x93A6C4, shine: 0.55, rough: 0.05, skin: PANELS },
+    Material { dark: 0x080A12, mid: 0x7C88A0, light: 0xFFFFFF, shine: 1.2, rough: 0.0, skin: MIRROR },
+    Material { dark: 0x050507, mid: 0x24222C, light: 0x9088A0, shine: 0.7, rough: 0.0 },
+    Material { dark: 0x2C1822, mid: 0xA88688, light: 0xF4E2DA, shine: 0.25, rough: 0.05 },
+    Material { dark: 0x2A2006, mid: 0xC09018, light: 0xFFE890, shine: 0.3, rough: 0.1, skin: STRIPES },
+    Material { dark: 0x700008, mid: 0xE01020, light: 0xFFA090, shine: 0.6, rough: 0.1, emits: true },
+    Material { dark: 0x0A0C12, mid: 0x343844, light: 0x8A92A0, shine: 0.1, rough: 0.12, skin: PANELS },
+    Material { dark: 0x5010A0, mid: 0xB838FF, light: 0xFFD8FF, shine: 0.0, rough: 0.35, emits: true },
+    Material { dark: 0x141C2A, mid: 0x77879A, light: 0xDCE8F0, shine: 0.15, rough: 0.12 },
+    Material { dark: 0x0A2238, mid: 0x3C7894, light: 0xE0FAFF, shine: 1.3, rough: 0.06, skin: CRACKS },
+    Material { dark: 0x140E12, mid: 0x5C4A48, light: 0xE0C8B0, shine: 0.0, rough: 0.3 },
+    Material { dark: 0x080A0C, mid: 0x3A4038, light: 0x9AA08C, shine: 0.1, rough: 0.16 },
+    Material { dark: 0x060E10, mid: 0x1E3C3C, light: 0x6A9088, shine: 0.7, rough: 0.28 },
+    Material { dark: 0x141A22, mid: 0x5C7078, light: 0xC8D4CC, shine: 0.8, rough: 0.24, skin: VEINS },
+    Material { dark: 0x2A1826, mid: 0xB08684, light: 0xFFEADC, shine: 0.3, rough: 0.035 },
+    Material { dark: 0x2C0C18, mid: 0x9A4450, light: 0xF0A8A0, shine: 0.7, rough: 0.05 },
+    Material { dark: 0x06050C, mid: 0x2A2036, light: 0xA088B8, shine: 0.9, rough: 0.06 },
+    Material { dark: 0x1A2028, mid: 0x7C8890, light: 0xEAF0EC, shine: 0.1, rough: 0.08 },
+    Material { dark: 0x2A1804, mid: 0xB07C24, light: 0xFFF0A8, shine: 1.1, rough: 0.05 },
+    Material { dark: 0x070C10, mid: 0x26343A, light: 0x7E979A, shine: 0.6, rough: 0.12 },
+]
+
+/// Ordered dither thresholds, 0..15.
+priv const DITHER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+
+priv const EMPTY: f32 = -1000.0
+priv const SHADES: f32 = 15.0
+
+/// `w` and `h` are device pixels; the shape functions take world units.
+/// `u` is device pixels to a unit. `pad` is a margin on every side, in units, that shapes may reach into with
+/// coordinates below 0 or past the size. `paints` are extra plain colours, numbered from `PAINT`.
+pub struct Bake { w: i32, h: i32, z: Vec<f32>, mat: Vec<u8>, seed: u32, rim: u32 = 0xFF2070, u: f32 = RES_F, pad: f32 = 0.0, spin_s: f32 = 0.0, spin_c: f32 = 1.0, paints: Vec<u32> = [] }
+
+priv const PAINT: u64 = 64
+
+pub fn Bake.new(w: i32, h: i32, seed: u32) -> Bake {
+    let n = (w * h * RES * RES).to_u64()
+    Bake { w: w * RES, h: h * RES, z: Vec.filled(n, EMPTY), mat: Vec.filled(n, 0), seed }
+}
+
+/// A bake for a ship or a foe, which are all modelled larger than they appear.
+pub fn Bake.body(w: i32, h: i32, seed: u32, pad: i32 = 0) -> Bake {
+    let w = w + pad * 2
+    let h = h + pad * 2
+    let pw = (w.to_f32() * RES_F * BODY * 0.5).to_i32() * 2 + 2
+    let ph = (h.to_f32() * RES_F * BODY * 0.5).to_i32() * 2 + 2
+    let n = (pw * ph).to_u64()
+    Bake { w: pw, h: ph, z: Vec.filled(n, EMPTY), mat: Vec.filled(n, 0), seed, u: RES_F * BODY, pad: pad.to_f32() }
+}
+
+/// The number of a plain colour, for the painting functions below. Very bright ones shine by themselves.
+priv fn Bake.paint(mut b: Bake, color: u32) -> u8 {
+    for i in 0..b.paints.len() { if b.paints[i] == color { return (PAINT + i).to_u8() } }
+    if b.paints.len() < 180 { b.paints.push(color) }
+    (PAINT + b.paints.len() - 1).to_u8()
+}
+
+priv fn paint_material(color: u32) -> Material {
+    let top = std.num.max(std.num.max((color >> 16) & 0xFF, (color >> 8) & 0xFF), color & 0xFF)
+    Material { dark: scale_rgb(color, 62), mid: scale_rgb(color, 225), light: mix_rgb(color, 0xFFFFF0E0, 130), shine: 0.35, rough: 0.12, emits: top >= 0xF0 }
+}
+
+priv fn Bake.top_at(b: Bake, x: f32, y: f32) -> f32 {
+    std.f32.max(height_or(b, x.to_i32(), y.to_i32(), 0.0), 0.0)
+}
+
+// Painting: unlike the shapes above these cover whatever is there, and stand on top of it. Positions are
+// device pixels.
+
+/// A dome of radius `r` that rises `rise` pixels above what it is put on.
+pub fn Bake.dab(mut b: Bake, cx: f32, cy: f32, r: f32, rise: f32, color: u32) {
+    let base = b.top_at(cx, cy)
+    let mat = b.paint(color)
+    for y in std.num.max((cy - r).to_i32(), 1)..std.num.min((cy + r).to_i32() + 2, b.h - 1) {
+        for x in std.num.max((cx - r).to_i32(), 1)..std.num.min((cx + r).to_i32() + 2, b.w - 1) {
+            let dx = x.to_f32() + 0.5 - cx
+            let dy = y.to_f32() + 0.5 - cy
+            let q = 1.0 - (dx * dx + dy * dy) / (r * r)
+            if q > 0.0 {
+                let i = (y * b.w + x).to_u64()
+                b.z[i] = base + rise * std.f32.sqrt(q)
+                b.mat[i] = mat
+            }
+        }
+    }
+}
+
+/// A rod from one point to another, resting on whatever is under each end.
+pub fn Bake.rod(mut b: Bake, x0: f32, y0: f32, x1: f32, y1: f32, r: f32, color: u32) {
+    let r = std.f32.max(r, 0.7)
+    let z0 = b.top_at(x0, y0)
+    let z1 = b.top_at(x1, y1)
+    let mat = b.paint(color)
+    let ax = x1 - x0
+    let ay = y1 - y0
+    let len2 = std.f32.max(ax * ax + ay * ay, 0.001)
+    for y in std.num.max((std.f32.min(y0, y1) - r).to_i32(), 1)..std.num.min((std.f32.max(y0, y1) + r).to_i32() + 2, b.h - 1) {
+        for x in std.num.max((std.f32.min(x0, x1) - r).to_i32(), 1)..std.num.min((std.f32.max(x0, x1) + r).to_i32() + 2, b.w - 1) {
+            let dx = x.to_f32() + 0.5 - x0
+            let dy = y.to_f32() + 0.5 - y0
+            let t = std.f32.clamp((dx * ax + dy * ay) / len2, 0.0, 1.0)
+            let ex = dx - ax * t
+            let ey = dy - ay * t
+            let q = r * r - ex * ex - ey * ey
+            if q > 0.0 {
+                let i = (y * b.w + x).to_u64()
+                b.z[i] = z0 + (z1 - z0) * t + std.f32.sqrt(q) * 0.9
+                b.mat[i] = mat
+            }
+        }
+    }
+}
+
+/// A block with bevelled edges, `rise` pixels tall.
+pub fn Bake.block(mut b: Bake, x0: f32, y0: f32, w: f32, h: f32, rise: f32, color: u32) {
+    let base = b.top_at(x0 + w * 0.5, y0 + h * 0.5)
+    let mat = b.paint(color)
+    for y in std.num.max(y0.to_i32(), 1)..std.num.min((y0 + h).to_i32() + 1, b.h - 1) {
+        for x in std.num.max(x0.to_i32(), 1)..std.num.min((x0 + w).to_i32() + 1, b.w - 1) {
+            let px = x.to_f32() + 0.5
+            let py = y.to_f32() + 0.5
+            let edge = std.f32.min(std.f32.min(px - x0, x0 + w - px), std.f32.min(py - y0, y0 + h - py))
+            if edge > 0.0 {
+                let i = (y * b.w + x).to_u64()
+                b.z[i] = base + std.f32.min(edge * 1.2, rise)
+                b.mat[i] = mat
+            }
+        }
+    }
+}
+
+@inline
+priv fn raise(mut b: Bake, x: i32, y: i32, height: f32, mat: u8) {
+    if x < 1 || y < 1 || x >= b.w - 1 || y >= b.h - 1 { return }
+    let i = (y * b.w + x).to_u64()
+    if height > b.z[i] {
+        b.z[i] = height
+        b.mat[i] = mat
+    }
+}
+
+/// Turns everything drawn from now on about (0, 0). The light does not turn with it.
+pub fn Bake.spin(mut b: Bake, angle: f32) {
+    let (sn, cs) = std.f32.sin_cos(angle)
+    b.spin_s = sn
+    b.spin_c = cs
+}
+
+priv fn Bake.spun(b: Bake, x: f32, y: f32) -> (f32, f32) { (x * b.spin_c - y * b.spin_s, x * b.spin_s + y * b.spin_c) }
+
+/// An ellipsoid at height `z`.
+pub fn Bake.ball(mut b: Bake, cx: f32, cy: f32, z: f32, rx: f32, ry: f32, rz: f32, mat: u8) {
+    let (cx, cy) = b.spun(cx, cy)
+    let cx = (cx + b.pad) * b.u
+    let cy = (cy + b.pad) * b.u
+    let z = z * b.u
+    let rx = rx * b.u
+    let ry = ry * b.u
+    let rz = rz * b.u
+    let ex = std.f32.abs(b.spin_c) * rx + std.f32.abs(b.spin_s) * ry
+    let ey = std.f32.abs(b.spin_s) * rx + std.f32.abs(b.spin_c) * ry
+    for y in (cy - ey).to_i32() - 1..(cy + ey).to_i32() + 2 {
+        for x in (cx - ex).to_i32() - 1..(cx + ex).to_i32() + 2 {
+            let px = x.to_f32() + 0.5 - cx
+            let py = y.to_f32() + 0.5 - cy
+            let dx = (px * b.spin_c + py * b.spin_s) / rx
+            let dy = (py * b.spin_c - px * b.spin_s) / ry
+            let q = 1.0 - dx * dx - dy * dy
+            if q > 0.0 { raise(mut b, x, y, z + rz * std.f32.sqrt(q), mat) }
+        }
+    }
+}
+
+/// A tapered tube from (x0, y0) to (x1, y1): limbs, horns, ribs and teeth.
+pub fn Bake.limb(mut b: Bake, x0: f32, y0: f32, r0: f32, x1: f32, y1: f32, r1: f32, z: f32, mat: u8) {
+    let (x0, y0) = b.spun(x0, y0)
+    let (x1, y1) = b.spun(x1, y1)
+    let x0 = (x0 + b.pad) * b.u
+    let y0 = (y0 + b.pad) * b.u
+    // Never thinner than a pixel, or fine lines break up
+    let r0 = std.f32.max(r0 * b.u, 0.6)
+    let x1 = (x1 + b.pad) * b.u
+    let y1 = (y1 + b.pad) * b.u
+    let r1 = std.f32.max(r1 * b.u, 0.6)
+    let z = z * b.u
+    let r = std.f32.max(r0, r1)
+    let ax = x1 - x0
+    let ay = y1 - y0
+    let len2 = std.f32.max(ax * ax + ay * ay, 0.001)
+    for y in (std.f32.min(y0, y1) - r).to_i32() - 1..(std.f32.max(y0, y1) + r).to_i32() + 2 {
+        for x in (std.f32.min(x0, x1) - r).to_i32() - 1..(std.f32.max(x0, x1) + r).to_i32() + 2 {
+            let dx = x.to_f32() + 0.5 - x0
+            let dy = y.to_f32() + 0.5 - y0
+            let t = std.f32.clamp((dx * ax + dy * ay) / len2, 0.0, 1.0)
+            let ex = dx - ax * t
+            let ey = dy - ay * t
+            let rt = r0 + (r1 - r0) * t
+            let q = rt * rt - ex * ex - ey * ey
+            if q > 0.0 { raise(mut b, x, y, z + std.f32.sqrt(q), mat) }
+        }
+    }
+}
+
+/// A flat panel with bevelled edges, `w0` half-wide at its start and `w1` at its end: hulls and wings.
+pub fn Bake.plate(mut b: Bake, x0: f32, y0: f32, w0: f32, x1: f32, y1: f32, w1: f32, z: f32, bevel: f32, mat: u8) {
+    let (x0, y0) = b.spun(x0, y0)
+    let (x1, y1) = b.spun(x1, y1)
+    let x0 = (x0 + b.pad) * b.u
+    let y0 = (y0 + b.pad) * b.u
+    let w0 = w0 * b.u
+    let x1 = (x1 + b.pad) * b.u
+    let y1 = (y1 + b.pad) * b.u
+    let w1 = w1 * b.u
+    let z = z * b.u
+    let bevel = bevel * b.u
+    let r = std.f32.max(w0, w1)
+    let ax = x1 - x0
+    let ay = y1 - y0
+    let len = std.f32.max(std.f32.sqrt(ax * ax + ay * ay), 0.01)
+    let ux = ax / len
+    let uy = ay / len
+    for y in (std.f32.min(y0, y1) - r).to_i32() - 1..(std.f32.max(y0, y1) + r).to_i32() + 2 {
+        for x in (std.f32.min(x0, x1) - r).to_i32() - 1..(std.f32.max(x0, x1) + r).to_i32() + 2 {
+            let dx = x.to_f32() + 0.5 - x0
+            let dy = y.to_f32() + 0.5 - y0
+            let along = dx * ux + dy * uy
+            let side = std.f32.abs(dx * uy - dy * ux)
+            let edge = std.f32.min(w0 + (w1 - w0) * along / len - side, std.f32.min(along, len - along))
+            if edge > 0.0 { raise(mut b, x, y, z + std.f32.min(edge, bevel), mat) }
+        }
+    }
+}
+
+/// Raises (or with a negative `amount` sinks) what is already there, smoothly, inside an ellipse: for faces,
+/// folds and anything that should have no seams.
+pub fn Bake.push(mut b: Bake, cx: f32, cy: f32, rx: f32, ry: f32, amount: f32) {
+    let cx = (cx + b.pad) * b.u
+    let cy = (cy + b.pad) * b.u
+    let rx = rx * b.u
+    let ry = ry * b.u
+    let amount = amount * b.u
+    for y in std.num.max((cy - ry).to_i32(), 0)..std.num.min((cy + ry).to_i32() + 1, b.h) {
+        for x in std.num.max((cx - rx).to_i32(), 0)..std.num.min((cx + rx).to_i32() + 1, b.w) {
+            let dx = (x.to_f32() + 0.5 - cx) / rx
+            let dy = (y.to_f32() + 0.5 - cy) / ry
+            let q = 1.0 - dx * dx - dy * dy
+            let i = (y * b.w + x).to_u64()
+            if q > 0.0 && b.z[i] != EMPTY { b.z[i] = b.z[i] + amount * q * q * (3.0 - 2.0 * q) }
+        }
+    }
+}
+
+/// `push`, mirrored left to right.
+pub fn Bake.pushes(mut b: Bake, cx: f32, cy: f32, rx: f32, ry: f32, amount: f32) {
+    b.push(cx, cy, rx, ry, amount)
+    b.push(b.w.to_f32() / b.u - b.pad * 2.0 - cx, cy, rx, ry, amount)
+}
+
+/// Changes what a surface is made of inside an ellipse, and leaves its shape. The edge is ragged by `loose`.
+pub fn Bake.dye(mut b: Bake, cx: f32, cy: f32, rx: f32, ry: f32, loose: f32, mat: u8) {
+    let cx = (cx + b.pad) * b.u
+    let cy = (cy + b.pad) * b.u
+    let rx = rx * b.u
+    let ry = ry * b.u
+    for y in std.num.max((cy - ry * 1.4).to_i32(), 0)..std.num.min((cy + ry * 1.4).to_i32() + 1, b.h) {
+        for x in std.num.max((cx - rx * 1.4).to_i32(), 0)..std.num.min((cx + rx * 1.4).to_i32() + 1, b.w) {
+            let dx = (x.to_f32() + 0.5 - cx) / rx
+            let dy = (y.to_f32() + 0.5 - cy) / ry
+            let i = (y * b.w + x).to_u64()
+            if dx * dx + dy * dy < 1.0 + (cloud_noise(x.to_f32() * 0.09, y.to_f32() * 0.09, b.seed + 31, 3) - 0.5) * loose && b.z[i] != EMPTY { b.mat[i] = mat }
+        }
+    }
+}
+
+/// Roughens everything made of `mat` by up to `amount` units, in lumps about `size` units across: powder, rubble.
+/// Where it is thinnest the edge breaks up.
+pub fn Bake.crumble(mut b: Bake, mat: u8, amount: f32, size: f32) {
+    let f = 1.0 / (size * b.u)
+    for y in 1..b.h - 1 {
+        for x in 1..b.w - 1 {
+            let i = (y * b.w + x).to_u64()
+            if b.z[i] != EMPTY && b.mat[i] == mat {
+                let n = cloud_noise(x.to_f32() * f, y.to_f32() * f, b.seed + 41, 3) - 0.5
+                let rim = b.z[i - 6 * (if x > 6 { 1u64 } else { 0u64 })] == EMPTY || (x + 6 < b.w && b.z[i + 6] == EMPTY) || (y > 5 && b.z[i - (b.w * 5).to_u64()] == EMPTY) || (y + 5 < b.h && b.z[i + (b.w * 5).to_u64()] == EMPTY)
+                if rim && n < 0.02 { b.mat[i] = LOOSE } else { b.z[i] = b.z[i] + n * amount * b.u * 2.0 }
+            }
+        }
+    }
+    for i in 0..b.z.len() {
+        if b.mat[i] == LOOSE {
+            b.z[i] = EMPTY
+            b.mat[i] = 0
+        }
+    }
+}
+
+/// Marks pixels that are about to be removed.
+priv const LOOSE: u8 = 255
+
+/// Opens cracks in `mat` that show `inside`, dense in the middle of an ellipse and rare at its edge.
+pub fn Bake.crack(mut b: Bake, cx: f32, cy: f32, rx: f32, ry: f32, mat: u8, inside: u8) {
+    for y in 0..b.h {
+        for x in 0..b.w {
+            let i = (y * b.w + x).to_u64()
+            if b.z[i] != EMPTY && b.mat[i] == mat {
+                let px = x.to_f32() / b.u - b.pad
+                let py = y.to_f32() / b.u - b.pad
+                let d = std.f32.hypot((px - cx) / rx, (py - cy) / ry)
+                let c = crease_noise(px * 0.047, py * 0.06, b.seed + 43)
+                if c > 0.80 + d * 0.17 {
+                    b.mat[i] = inside
+                    b.z[i] = b.z[i] - 2.0 * b.u
+                }
+            }
+        }
+    }
+}
+
+/// The height of the surface at a point, in units: to set small things on a curved one.
+pub fn Bake.level(b: Bake, x: f32, y: f32) -> f32 { height_or(b, ((x + b.pad) * b.u).to_i32(), ((y + b.pad) * b.u).to_i32(), 0.0) / b.u }
+
+/// A bake at any scale, `u` device pixels to a unit.
+pub fn Bake.scaled(w: i32, h: i32, seed: u32, pad: i32, u: f32) -> Bake {
+    let pw = ((w + pad * 2).to_f32() * u * 0.5).to_i32() * 2 + 2
+    let ph = ((h + pad * 2).to_f32() * u * 0.5).to_i32() * 2 + 2
+    let n = (pw * ph).to_u64()
+    Bake { w: pw, h: ph, z: Vec.filled(n, EMPTY), mat: Vec.filled(n, 0), seed, u, pad: pad.to_f32() }
+}
+
+/// `ball`, mirrored left to right.
+pub fn Bake.balls(mut b: Bake, cx: f32, cy: f32, z: f32, rx: f32, ry: f32, rz: f32, mat: u8) {
+    b.ball(cx, cy, z, rx, ry, rz, mat)
+    b.ball(b.w.to_f32() / b.u - b.pad * 2.0 - cx, cy, z, rx, ry, rz, mat)
+}
+
+/// `limb`, mirrored left to right.
+pub fn Bake.limbs(mut b: Bake, x0: f32, y0: f32, r0: f32, x1: f32, y1: f32, r1: f32, z: f32, mat: u8) {
+    let w = b.w.to_f32() / b.u - b.pad * 2.0
+    b.limb(x0, y0, r0, x1, y1, r1, z, mat)
+    b.limb(w - x0, y0, r0, w - x1, y1, r1, z, mat)
+}
+
+/// `plate`, mirrored left to right.
+pub fn Bake.plates(mut b: Bake, x0: f32, y0: f32, w0: f32, x1: f32, y1: f32, w1: f32, z: f32, bevel: f32, mat: u8) {
+    let w = b.w.to_f32() / b.u - b.pad * 2.0
+    b.plate(x0, y0, w0, x1, y1, w1, z, bevel, mat)
+    b.plate(w - x0, y0, w0, w - x1, y1, w1, z, bevel, mat)
+}
+
+/// An eyeball set at height `z`, looking down the screen by `look` of its radius.
+pub fn Bake.eye(mut b: Bake, cx: f32, cy: f32, z: f32, r: f32, look: f32) {
+    b.ball(cx, cy, z, r, r, r, MAT_WHITE_OF_EYE)
+    b.ball(cx, cy + r * look, z + r * 0.55, r * 0.56, r * 0.56, r * 0.5, MAT_IRIS)
+    b.ball(cx, cy + r * look, z + r * 0.85, r * 0.24, r * 0.34, r * 0.4, MAT_BLACK)
+}
+
+/// Scatters lumps of `mat` inside an ellipse: growths, sores and torn meat.
+pub fn Bake.growths(mut b: Bake, cx: f32, cy: f32, rx: f32, ry: f32, z: f32, count: i32, size: f32, mat: u8) {
+    for i in 0..count {
+        let a = hash_unit(i, 1, b.seed) * 6.283
+        let d = std.f32.sqrt(hash_unit(i, 2, b.seed))
+        let s = size * (0.5 + hash_unit(i, 3, b.seed) * 0.8)
+        b.ball(cx + std.f32.cos(a) * d * rx, cy + std.f32.sin(a) * d * ry, z, s, s * 0.9, s, mat)
+    }
+}
+
+@inline
+priv fn height_or(b: Bake, x: i32, y: i32, fallback: f32) -> f32 {
+    if x < 0 || y < 0 || x >= b.w || y >= b.h { return fallback }
+    let z = b.z[(y * b.w + x).to_u64()]
+    if z == EMPTY { fallback } else { z }
+}
+
+priv fn shade(m: Material, lum: f32) -> u32 {
+    if lum < 0.5 { mix_rgb(m.dark, m.mid, weight(lum * 2.0)) } else { mix_rgb(m.mid, m.light, weight(lum * 2.0 - 1.0)) }
+}
+
+/// A cable that sags between two points.
+pub fn Bake.cable(mut b: Bake, x0: f32, y0: f32, x1: f32, y1: f32, sag: f32, r: f32, z: f32, mat: u8) {
+    let px = x0
+    let py = y0
+    for i in 1..7u32 {
+        let t = i.to_f32() / 6.0
+        let x = x0 + (x1 - x0) * t
+        let y = y0 + (y1 - y0) * t + std.f32.sin(t * 3.1416) * sag
+        b.limb(px, py, r, x, y, r, z, mat)
+        px = x
+        py = y
+    }
+}
+
+/// `cable`, mirrored left to right.
+pub fn Bake.cables(mut b: Bake, x0: f32, y0: f32, x1: f32, y1: f32, sag: f32, r: f32, z: f32, mat: u8) {
+    let w = b.w.to_f32() / b.u - b.pad * 2.0
+    b.cable(x0, y0, x1, y1, sag, r, z, mat)
+    b.cable(w - x0, y0, w - x1, y1, sag, r, z, mat)
+}
+
+/// Marks on a surface: how much they darken it, for hull seams, veins and cracks.
+priv fn surface_mark(skin: u8, x: i32, y: i32, seed: u32) -> f32 {
+    let fx = x.to_f32()
+    let fy = y.to_f32()
+    match skin {
+        1 => {
+            // Hull panels: staggered plates of uneven size, each a slightly different shade
+            let row = y / 13
+            let shift = (hash2(row, 1, seed) % 17).to_i32()
+            let col = (x + shift) / 17
+            let shade = (hash_unit(col, row, seed + 2) - 0.5) * 0.16
+            let lx = (x + shift) % 17
+            let ly = y % 13
+            if lx == 0 || ly == 0 { 0.13 + shade } else if lx == 2 && ly == 2 { -0.16 } else if lx == 1 || ly == 1 { shade - 0.06 } else { shade }
+        }
+        2 => {
+            let v = crease_noise(fx * 0.05, fy * 0.05, seed + 9)
+            if v > 0.94 { 0.15 } else if v > 0.87 { -0.06 } else { 0.0 }
+        }
+        3 => {
+            let v = crease_noise(fx * 0.07, fy * 0.035, seed + 4)
+            if v > 0.965 { 0.26 } else { 0.0 }
+        }
+        5 => if ((x + y) / 7) % 2 == 0 { 0.62 } else { 0.0 }
+        _ => 0.0
+    }
+}
+
+/// Lights the shapes from the top left, casts their shadows on each other, and adds a neon rim from the
+/// lower right. `outline` 0 leaves the edge bare.
+pub fn Bake.finish(b: Bake, outline: u32) -> Sprite {
+    let out: Vec<u32> = Vec.filled((b.w * b.h).to_u64(), 0)
+    for y in 0..b.h {
+        for x in 0..b.w {
+            let i = (y * b.w + x).to_u64()
+            let z = b.z[i]
+            if z == EMPTY {
+                let near = height_or(b, x - 1, y, EMPTY) != EMPTY || height_or(b, x + 1, y, EMPTY) != EMPTY
+                    || height_or(b, x, y - 1, EMPTY) != EMPTY || height_or(b, x, y + 1, EMPTY) != EMPTY
+                if near { out[i] = outline }
+            } else {
+                let id = b.mat[i].to_u64()
+                let m = if id < PAINT { MATERIALS[id] } else { paint_material(b.paints[id - PAINT]) }
+                let edge = z - 1.6
+                let nx = (height_or(b, x - 1, y, edge) - height_or(b, x + 1, y, edge)) * 0.5
+                let ny = (height_or(b, x, y - 1, edge) - height_or(b, x, y + 1, edge)) * 0.5
+                let inv = 1.0 / std.f32.sqrt(nx * nx + ny * ny + 1.0)
+                let facing = std.f32.max((0.66 - nx * 0.42 - ny * 0.62) * inv, 0.0)
+                // Anything taller on the way to the light puts this pixel in shadow
+                let shade_k: f32 = 1.0
+                for k in 1..9i32 {
+                    let up = height_or(b, x - k, y - k - k / 2, EMPTY)
+                    if up > z + 1.0 + k.to_f32() * 1.7 { shade_k = 0.42 }
+                }
+                let around = (height_or(b, x - 5, y, z) + height_or(b, x + 5, y, z) + height_or(b, x, y - 5, z) + height_or(b, x, y + 5, z)) * 0.25
+                let hidden = std.f32.clamp((around - z) * 0.05, 0.0, 0.34)
+                let grain = (cloud_noise(x.to_f32() * 0.24, y.to_f32() * 0.24, b.seed + 5, 3) - 0.5) * m.rough * 2.0
+                let sharp = facing * facing
+                sharp = sharp * sharp
+                sharp = sharp * sharp
+                sharp = sharp * sharp
+                let lum: f32 = 0.0
+                if m.emits {
+                    lum = 0.5 + inv * 0.42 + grain
+                } else if m.skin == MIRROR {
+                    // Chrome: bright sky above, a black horizon, a dull glow below
+                    let bend = ny * inv
+                    let sky = if bend < -0.12 { 0.62 - bend * 0.5 } else if bend < 0.16 { 0.1 + std.f32.abs(bend) } else { 0.3 + bend * 0.3 }
+                    lum = (sky + sharp * 0.7) * (0.5 + shade_k * 0.5) - hidden * 0.6
+                } else {
+                    lum = 0.05 + facing * 0.74 * shade_k + sharp * m.shine * 0.55 * shade_k + grain - hidden - surface_mark(m.skin, x, y, b.seed)
+                }
+                let step = (DITHER[((y & 3) * 4 + (x & 3)).to_u64()].to_f32() + 0.5) / 16.0
+                let level = std.f32.floor(std.f32.clamp(lum, 0.0, 1.0) * SHADES + step) / SHADES
+                let c = 0xFF000000 | shade(m, level)
+                if !m.emits {
+                    let rim = std.f32.clamp((nx * 0.74 + ny * 0.5) * inv - 0.4, 0.0, 0.6) * 1.35
+                    if rim > 0.0 { c = add_rgb(c, scale_rgb(b.rim, weight(rim))) }
+                }
+                out[i] = c
+            }
+        }
+    }
+    Sprite { w: b.w, h: b.h, px: move out }
+}

@@ -1,0 +1,53 @@
+/// The Gaze. High over the foundry something looks down through a beam of light and hunts for you. Stand in
+/// it too long and it calls down fire. It is slower than you are: it punishes standing still.
+namespace bloodrun
+
+@derive(Copy)
+pub struct Gaze {
+    pub x: f32 = 192.0
+    pub y: f32 = -60.0
+    /// How long you have been in its light, 0 up to `GAZE_LIMIT_S`.
+    pub seen: f32 = 0.0
+    /// Seconds before it looks again.
+    pub rest: f32 = 4.0
+}
+
+/// The Gaze works the floor of the foundry until the boss comes: he brings his own eye.
+pub fn gaze_is_open(g: Game) -> bool {
+    g.stage == WORLD_FOUNDRY && !g.boss_seen && g.gaze.rest <= 0.0 && g.stage_t < STAGE_S - 4.0 && (g.mode is .Playing || g.mode is .Dying)
+}
+
+pub fn step_gaze(mut g: Game, dt: f32) {
+    if g.stage != WORLD_FOUNDRY || !(g.mode is .Playing) { return }
+    let e = g.gaze
+    e.rest -= dt
+    if !gaze_is_open(g) {
+        // It comes back in from above, never on top of you
+        e.x = 192.0 + (192.0 - g.ship.x) * 0.8
+        e.y = -50.0
+        e.seen = 0.0
+        g.gaze = e
+        return
+    }
+    let dx = g.ship.x - e.x
+    let dy = g.ship.y - e.y
+    let d = std.f32.max(std.f32.hypot(dx, dy), 1.0)
+    let pace = std.f32.min(GAZE_SPEED_PX_S, d * 3.0)
+    e.x += dx / d * pace * dt
+    e.y += dy / d * pace * dt
+    if d < GAZE_R_PX {
+        if e.seen == 0.0 { g.cues.push(Cue { clip: CLIP_LOCK, gain: 0.7 }) }
+        e.seen += dt
+    } else { e.seen = std.f32.max(e.seen - dt * 1.5, 0.0) }
+    if e.seen >= GAZE_LIMIT_S {
+        // Seen. Fire falls where you were, wide enough that you must move, slow enough that you can
+        for i in 0..7u32 {
+            let x = std.f32.clamp(g.ship.x + (i.to_f32() - 3.0) * 13.0, 6.0, 378.0)
+            g.foe_shots.push(FoeShot { x, y: 2.0 - std.f32.abs(i.to_f32() - 3.0) * 6.0, vx: 0.0, vy: 175.0, r: 3.8 })
+        }
+        g.cues.push(Cue { clip: CLIP_WARN, gain: 0.55, pitch: 1.5 })
+        jolt(mut g, 0.2)
+        e = Gaze { x: e.x, y: -50.0, rest: GAZE_REST_S }
+    }
+    g.gaze = e
+}

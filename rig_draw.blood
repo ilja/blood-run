@@ -1,0 +1,156 @@
+/// Puts a boss together on the screen from the pieces in boss_parts.blood, where rig.blood says they are.
+namespace bloodrun
+
+/// Draws a piece with its middle at (x, y), turned by `a`.
+priv fn draw_part(art: Art, mut c: Canvas, part: u32, x: f32, y: f32, a: f32, g: Grade) {
+    let step = 6.28318 / PART_TURNS.to_f32()
+    c.blit_turn(art.parts[part_at(part, a)], x, y, a - std.f32.round(a / step) * step, 1.0, g)
+}
+
+/// A piece between two joints. With `drop` above 0 it is the shadow of that piece, that far below.
+priv fn draw_bone(art: Art, mut c: Canvas, part: u32, x0: f32, y0: f32, x1: f32, y1: f32, drop: f32, g: Grade) {
+    let a = angle_along(x1 - x0, y1 - y0)
+    let (mx, my) = along(x0, y0, a, part_length(part) * 0.5)
+    if drop > 0.0 { draw_part(art, mut c, part, mx + drop * 0.7, my + drop, a, SHADE) } else { draw_part(art, mut c, part, mx, my, a, g) }
+}
+
+/// The light on one limb: white for a moment when it is hit, redder as it nears its end.
+priv fn limb_light(r: Rig, limb: u64, g: Grade) -> Grade {
+    if r.flash[limb] > 0.0 { return Grade { light: g.light, tint: 0xFFFFFFFF, k: 150 } }
+    let left = r.life[limb] / std.f32.max(r.whole[limb], 1.0)
+    if left < 0.75 && g.k == 0 { Grade { light: g.light, tint: 0xFFD02810, k: weight((0.75 - left) * 0.5) } } else { g }
+}
+
+/// Limbs that have come off, turning in the air above their shadows.
+pub fn draw_loose(g: Game, art: Art, mut c: Canvas, ox: f32, oy: f32) {
+    for l in g.loose {
+        let up = 1.0 - l.t / l.fall_s
+        draw_part(art, mut c, l.part, l.x + ox + up * 26.0, l.y + oy + up * 38.0, l.a, SHADE)
+        draw_part(art, mut c, l.part, l.x + ox, l.y + oy, l.a, Grade { light: l.light })
+    }
+}
+
+/// Darkness in the shape of a piece.
+priv const SHADE: Grade = Grade { light: 0xFF000000, fade: 105 }
+
+/// Everything that hangs under or behind the hull: shadows, legs, wings, engines.
+pub fn draw_rig_under(g: Game, art: Art, mut c: Canvas, f: Foe, ox: f32, oy: f32, light: Grade) {
+    let r = g.rig
+    if r.id != f.id { return }
+    let plan = boss_plan(f.kind)
+    let x = f.x + ox
+    let y = f.y + oy
+    let flies = plan.legs == 0
+    let high: f32 = if flies { 44.0 } else { 20.0 }
+    for i in 0..2u64 {
+        if !r.has(i) { continue }
+        let (s, e, t) = arm_points(r, f, i)
+        draw_bone(art, mut c, plan.upper, s.0 + ox, s.1 + oy, e.0 + ox, e.1 + oy, high, light)
+        draw_bone(art, mut c, plan.fore[i], e.0 + ox, e.1 + oy, t.0 + ox, t.1 + oy, high, light)
+    }
+    // Legs: all shadows, then feet and shins, then thighs, so nearer steel covers farther
+    for pass in 0..3u32 {
+        for i in 0..plan.legs.to_u64() {
+            if !r.has(LEG_0 + i) { continue }
+            let light = limb_light(r, LEG_0 + i, light)
+            let side: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+            let q = r.feet[i]
+            let (gx, gy) = foot_on_screen(g.terrain, q)
+            let lift = std.f32.sin(q.t * 3.1416) * 13.0
+            let fx = gx + ox
+            let fy = gy + oy - lift
+            let (hx, hy) = (x + side * plan.hips[i / 2].0, y + plan.hips[i / 2].1)
+            let (kx, ky) = knee(hx, hy, fx, fy, part_length(plan.thigh), part_length(plan.shin), side)
+            match pass {
+                0 => {
+                    if plan.shin != BOOT { draw_part(art, mut c, plan.pad, gx + ox + 3.0, gy + oy + 4.0, side * 0.4, SHADE) }
+                    draw_bone(art, mut c, plan.shin, kx, ky, fx, fy, 9.0 + lift * 0.6, light)
+                    draw_bone(art, mut c, plan.thigh, hx, hy, kx, ky, 16.0, light)
+                }
+                1 => {
+                    if plan.shin != BOOT { draw_part(art, mut c, plan.pad, fx, fy, side * 0.4 + q.t * 0.8, light) }
+                    draw_bone(art, mut c, plan.shin, kx, ky, fx, fy, 0.0, light)
+                }
+                _ => draw_bone(art, mut c, plan.thigh, hx, hy, kx, ky, 0.0, light)
+            }
+        }
+    }
+    if f.kind == WARDEN {
+        for i in 0..2u32 {
+            let side: f32 = if i == 0 { -1.0 } else { 1.0 }
+            // Each engine tilts for itself: the inner one of a turn works harder
+            let nx = x + side * 62.0
+            let ny = y - 9.0 + std.f32.sin(f.t * 2.3 + side) * 2.6 + side * r.lean.a * 60.0
+            let push = std.f32.clamp(0.7 + side * f.vx * 0.006, 0.3, 1.3)
+            draw_part(art, mut c, TURBINE, nx + 31.0, ny + 44.0, 0.0, SHADE)
+            c.glow(nx, ny + 24.0, 11.0 + push * 9.0, 0xFF3078FF, 0.5 + push * 0.4)
+            draw_part(art, mut c, TURBINE, nx, ny, r.lean.a * 2.0 + side * 0.2, light)
+            draw_rotor(mut c, nx, ny, r.spin * side, 13.6)
+        }
+    }
+    if f.kind == RED_KING {
+        for pass in 0..2u32 {
+            for n in 0..10u64 {
+                // From the back of each wing to the front
+                let i = if n < 5 { 4 - n } else { 14 - n }
+                if !r.has(BLADE_0 + i) { continue }
+                let light = limb_light(r, BLADE_0 + i, light)
+                let root = blade_root(f, i)
+                let (mx, my) = along(root.0 + ox, root.1 + oy, r.blades[i].a, part_length(BLADE) * 0.5)
+                if pass == 0 { draw_part(art, mut c, BLADE, mx + 28.0, my + 42.0, r.blades[i].a, SHADE) } else {
+                    draw_part(art, mut c, BLADE, mx, my, r.blades[i].a, light)
+                }
+            }
+        }
+        // The jaw hangs behind the upper teeth
+        draw_part(art, mut c, KING_JAW, x, y + 29.0 + r.jaw.a * 15.0, 0.0, light)
+        for side in 0..2u32 { c.glow(x + (if side == 0 { -18.0 } else { 18.0 }), y - 34.0, 15.0 + game_noise(g.t, side) * 6.0, 0xFFFF6010, 0.9) }
+    }
+}
+
+priv fn game_noise(t: f32, n: u32) -> f32 { hash_unit((t * 40.0).to_i32(), n.to_i32(), 313) }
+
+/// Blades too fast to count, with a hub that stays.
+priv fn draw_rotor(mut c: Canvas, x: f32, y: f32, turn: f32, r: f32) {
+    for i in 0..5u32 {
+        let a = i.to_f32() * 1.2566 + turn
+        for k in 0..5u32 {
+            // Each blade smears back along its turn
+            let q = a - k.to_f32() * 0.13
+            for z in 2..8u32 {
+                let far = z.to_f32() / 8.0 * r
+                c.disc(x + std.f32.cos(q) * far, y + std.f32.sin(q) * far, 1.5, 0xFF9AA8C0, 90 - k * 17)
+            }
+        }
+    }
+    c.disc(x, y, r * 0.26, 0xFF20242E, 256)
+    c.disc(x - 0.8, y - 1.0, r * 0.12, 0xFFD0E0F0, 256)
+}
+
+/// What is in front of the hull: arms, claws and the jaw.
+pub fn draw_rig_over(g: Game, art: Art, mut c: Canvas, f: Foe, ox: f32, oy: f32, light: Grade) {
+    let r = g.rig
+    if r.id != f.id { return }
+    let plan = boss_plan(f.kind)
+    for i in 0..2u64 {
+        if !r.has(i) { continue }
+        let light = limb_light(r, i, light)
+        let (s, e, t) = arm_points(r, f, i)
+        let a = angle_along(t.0 - e.0, t.1 - e.1)
+        if plan.fore[i] == PINCER {
+            // Two halves that work against each other, each claw in its own time
+            let open = 0.16 + 0.42 * std.f32.max(std.f32.sin(f.t * (3.1 + i.to_f32() * 0.9) + i.to_f32() * 2.0), 0.0)
+            for half in 0..2u32 {
+                let d: f32 = if half == 0 { 1.0 } else { -1.0 }
+                let turn = a + d * open
+                let (mx, my) = along(e.0 + ox, e.1 + oy, turn, part_length(PINCER) * 0.5)
+                draw_part(art, mut c, PINCER, mx, my, turn, light)
+            }
+        } else {
+            draw_bone(art, mut c, plan.fore[i], t.0 + ox - (t.0 - e.0), t.1 + oy - (t.1 - e.1), t.0 + ox, t.1 + oy, 0.0, light)
+        }
+        draw_bone(art, mut c, plan.upper, s.0 + ox, s.1 + oy, e.0 + ox, e.1 + oy, 0.0, light)
+        let kick = r.arms[i * 2 + 1].kick
+        if plan.aims && kick > 0.5 { c.glow(t.0 + ox, t.1 + oy, 16.0 * kick, 0xFFFFB040, 1.2) }
+    }
+}

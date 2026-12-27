@@ -1,0 +1,132 @@
+/// WebAssembly entry points for running Blood Run in a browser.
+/// JavaScript allocates pixel/audio scratch buffers with `blood_alloc` and drives the 60 Hz loop.
+namespace bloodrun
+
+priv struct WebApp {
+    art: Art
+    mixer: Mixer
+    screen: Screen
+    game: Game
+}
+
+@export("web_pixel_w")
+pub fn web_pixel_w() -> u32 { PIXEL_W.to_u32() }
+
+@export("web_pixel_h")
+pub fn web_pixel_h() -> u32 { PIXEL_H.to_u32() }
+
+@export("web_sample_rate")
+pub fn web_sample_rate() -> u32 { SPEAKER_RATE }
+
+/// Creates the game, bakes art and sounds, and returns an opaque handle.
+@export("web_init")
+pub fn web_init(seed: u32) -> u64 {
+    provide { std.tasks.PoolTasks } {
+        let art = bake_art()
+        let mixer = Mixer.new()
+        // WASM is single-threaded, so one full-height band avoids repeating per-band setup.
+        let screen = Screen.with_bands(1)
+        let game = Game.new(seed | 1)
+        game.terrain.reset(0.0)
+        std.hot.box_new(WebApp { art: move art, mixer: move mixer, screen: move screen, game: move game })
+    }
+}
+
+/// Restores saved best score from browser storage.
+@export("web_set_best")
+pub fn web_set_best(handle: u64, best: u64) {
+    let app: WebApp = std.hot.box_take(handle)
+    if best > app.game.best { app.game.best = best }
+    std.hot.box_put(handle, move app)
+}
+
+/// Restores saved settings text from browser storage.
+@export("web_apply_settings")
+pub fn web_apply_settings(handle: u64, text: [u8]) {
+    let app: WebApp = std.hot.box_take(handle)
+    let s = try { std.text.from_utf8_slice(text)? } catch { _ => "" }
+    if !s.is_empty() { app.game.feel = parse_settings(s) }
+    std.hot.box_put(handle, move app)
+}
+
+/// Pauses the game when the browser tab loses focus.
+@export("web_blur")
+pub fn web_blur(handle: u64) {
+    let app: WebApp = std.hot.box_take(handle)
+    if app.game.mode is .Playing && !app.game.paused {
+        open_menu(mut app.game)
+        app.game.paused = true
+    }
+    std.hot.box_put(handle, move app)
+}
+
+/// Advances the game by one 60 Hz step with the current KEY_* bitmask.
+@export("web_step")
+pub fn web_step(handle: u64, keys: u32) {
+    let app: WebApp = std.hot.box_take(handle)
+    app.game.step(app.art, keys)
+    if app.game.ship_changed {
+        app.art.ship = bake_ship(app.game.organs)
+        app.game.ship_changed = false
+    }
+    std.hot.box_put(handle, move app)
+}
+
+/// Renders the current frame into `out` (length PIXEL_W * PIXEL_H, 0xAARRGGBB).
+/// Returns 1 if CRT effect is enabled, 0 otherwise.
+@export("web_render")
+pub fn web_render(handle: u64, mut out: [u32]) -> u32 {
+    provide { std.tasks.PoolTasks } {
+        let app: WebApp = std.hot.box_take(handle)
+        app.screen.draw(app.game, app.art)
+        let _ = std.slice.copy_from(mut out, app.screen.px.view_of())
+        let crt: u32 = if app.game.feel.crt { 1 } else { 0 }
+        std.hot.box_put(handle, move app)
+        crt
+    }
+}
+
+/// Returns the current hurt-flash intensity (0..1) for the WebGL2 post-pass.
+@export("web_hurt")
+pub fn web_hurt(handle: u64) -> f32 {
+    let app: WebApp = std.hot.box_take(handle)
+    let hurt: f32 = if app.game.feel.flash { app.game.ship.hurt } else { 0.0 }
+    std.hot.box_put(handle, move app)
+    hurt
+}
+
+/// Synthesizes `out.len() / 2` stereo frames into `out` (interleaved L, R floats).
+/// Returns the number of floats written.
+@export("web_mix")
+pub fn web_mix(handle: u64, mut out: [f32]) -> u32 {
+    let app: WebApp = std.hot.box_take(handle)
+    let frames = out.len() / 2
+    let mixed = app.mixer.mix(mut app.game, frames)
+    let n = std.slice.copy_from(mut out, mixed)
+    std.hot.box_put(handle, move app)
+    n.to_u32()
+}
+
+/// Returns the current best score (for persisting to localStorage).
+@export("web_get_best")
+pub fn web_get_best(handle: u64) -> u64 {
+    let app: WebApp = std.hot.box_take(handle)
+    let best = app.game.best
+    std.hot.box_put(handle, move app)
+    best
+}
+
+/// If settings changed, clears the dirty flag, writes settings text into `out`, and returns its byte length.
+@export("web_take_settings")
+pub fn web_take_settings(handle: u64, mut out: [u8]) -> u32 {
+    let app: WebApp = std.hot.box_take(handle)
+    let written: u32 = if app.game.settings_dirty {
+        app.game.settings_dirty = false
+        let bytes = std.bytes.of_str(settings_text(app.game.feel))
+        std.slice.copy_bytes(mut out, bytes.view_of()).to_u32()
+    } else {
+        0
+    }
+    std.hot.box_put(handle, move app)
+    written
+}

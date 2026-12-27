@@ -1,0 +1,223 @@
+/// What the screen tells you: your ship along the bottom, the fight along the top, and Saint Io's heart. Each
+/// part answers a question you would otherwise have to guess at.
+namespace bloodrun
+
+/// Her heart, live from the clinic. Every bag you lose makes it run faster.
+priv fn draw_io_pulse(g: Game, mut c: Canvas) {
+    let rate: f32 = match g.lives { 3 => 1.1, 2 => 1.7, 1 => 2.6, _ => 0.0 }
+    let hue: u32 = match g.lives { 3 => 0xFF30E0A0, 2 => 0xFFFFC040, _ => 0xFFFF3050 }
+    let words = match g.lives { 3 => "IO 66", 2 => "IO 102", 1 => "IO 156", _ => "IO --" }
+    c.text_px(words, 16, 506, 2, 0xFFFFFFFF, hue, 220)
+    let last: i32 = 0
+    for i in 0..112i32 {
+        // The trace is written from left to right and fades ahead of the pen
+        let pen = std.f32.fract(g.t * 0.5) * 112.0
+        let age = std.f32.rem_euclid(pen - i.to_f32(), 112.0)
+        let t = std.f32.rem_euclid((g.t - age / 56.0) * rate, 1.0)
+        let bump: f32 = if rate == 0.0 { 0.0 } else if t < 0.06 { t * 50.0 } else if t < 0.12 { 3.0 - (t - 0.06) * 210.0 } else if t < 0.2 { -9.6 + (t - 0.12) * 120.0 } else { 0.0 }
+        let v = (bump * 1.1).to_i32()
+        let k = weight(1.0 - age / 112.0)
+        for yy in std.num.min(last, v)..std.num.max(last, v) + 2 { c.blend(100 + i, 513 + yy, hue, k) }
+        last = v
+    }
+}
+
+/// The shaft from the street to the clinic, with the worlds and bosses passed and yet to come.
+priv fn draw_way_down(g: Game, mut c: Canvas) {
+    let x: i32 = 754
+    let top: i32 = 130
+    let step: i32 = 264 / WORLDS.to_i32()
+    for y in std.num.max(top, c.top)..std.num.min(top + step * WORLDS.to_i32(), c.low) { for xx in 0..2i32 { c.blend(x + xx, y, 0xFF6A5068, 170) } }
+    for i in 0..WORLDS {
+        let y = top + i.to_i32() * step
+        let past = i < g.stage
+        let hue: u32 = match i { 0 => 0xFF30A0D0, 1 => 0xFFC03048, 2 => 0xFF308888, 3 => 0xFFA040F0, 4 => 0xFFD0E0F0, _ => 0xFFFF7020 }
+        for yy in -3..4i32 { for xx in -4..6i32 { c.blend(x + xx, y + yy, if past { 0xFF4A4050 } else { hue }, 230) } }
+    }
+    c.text_px("+", x - 4, top + step * WORLDS.to_i32() - 4, 2, 0xFFFFFFFF, 0xFF30FFB0, 256)
+    let part = if g.mode is .Descent { 0.9 + std.f32.max(g.mode_t - LAP_S, 0.0) / DIVE_S * 0.1 } else if g.boss_seen { 0.9 } else { std.f32.min(g.stage_t / STAGE_S, 1.0) * 0.9 }
+    let y = top + ((g.stage.to_f32() + part) * step.to_f32()).to_i32()
+    for q in 0..7i32 { for yy in - q / 2 - 1..q / 2 + 2 { c.blend(x - 6 - q, y + yy, 0xFFFFFFFF, 256) } }
+}
+
+/// Arrows at the top edge where something is about to come in: amber for machines and haulers, red for the
+/// rest.
+priv fn draw_incoming(g: Game, mut c: Canvas) {
+    if !(g.mode is .Playing) || g.boss_seen { return }
+    let pulse = 0.55 + 0.45 * std.f32.sin(g.t * 16.0)
+    for w in stage_waves(g.stage) {
+        for i in 0..w.count {
+            let wait = w.at + i.to_f32() * w.gap - g.stage_t
+            if wait > 0.0 && wait < 0.8 {
+                let x = ((if w.mirror && i % 2 == 1 { 1.0 - w.x } else { w.x }) * 768.0).to_i32()
+                let heavy = w.kind == STALKER || w.kind == SPIDER || w.kind == WARLORD || w.kind == BARON || w.kind == CARRIER || w.kind == COCOON || w.kind == BOMBER
+                let size: i32 = if heavy { 13 } else { 7 }
+                for yy in 0..size {
+                    let half = size - yy
+                    for xx in - half..half + 1 { c.blend(x + xx, 3 + yy, if heavy { 0xFFFFB030 } else { 0xFFFF3848 }, weight(pulse)) }
+                }
+            }
+        }
+    }
+}
+
+/// The boss comes in between black bars, with its name across the screen. It does not shoot until they lift.
+priv fn draw_boss_card(b: Foe, mut c: Canvas) {
+    if b.t > BOSS_CARD_S { return }
+    let k = std.f32.min(std.f32.min(b.t * 2.6, 1.0), (BOSS_CARD_S - b.t) * 2.6)
+    let bar = (k * 58.0).to_i32()
+    for y in c.top..c.low { if y < bar || y >= c.h - bar { for x in 0..c.w { c.blend(x, y, 0xFF030206, 236) } } }
+    let name = foe_name(b.kind)
+    let size: i32 = if text_width(name, 4) < 360 { 4 } else { 3 }
+    let slide = ((1.0 - std.f32.min(b.t * 2.0, 1.0)) * 90.0).to_i32()
+    c.text_mid(name, 168 + slide, size, 0xFFFFF0E0, 0xFFD01020, weight(k))
+    c.text_mid(boss_title(b.kind), 206 + slide, 1, 0xFFFFE8C0, 0xFFE09060, weight(k))
+}
+
+/// The tally of the victory lap. Its rows count up one after another.
+priv fn draw_tally(g: Game, mut c: Canvas) {
+    if g.mode_t > LAP_S + 0.6 { return }
+    let t = g.mode_t
+    let k = std.f32.min(std.f32.min(t * 2.0, 1.0), (LAP_S + 0.6 - t) * 2.0)
+    c.fill_rect(72, 58, 240, 112, 0xFF08040C, weight(k * 0.72))
+    c.fill_rect(72, 58, 240, 1, 0xFFFFC050, weight(k))
+    c.fill_rect(72, 169, 240, 1, 0xFFFFC050, weight(k))
+    c.text_mid("${foe_name(WARDEN + g.stage)} IS DEAD", 66, if text_width("${foe_name(WARDEN + g.stage)} IS DEAD", 2) < 232 { 2 } else { 1 }, 0xFFFFFFFF, 0xFFFFC040, weight(k))
+    let names: [str; 5] = ["KILLS", "LONGEST CHAIN", "LIFE LEFT", "BAGS LEFT", "BONUS"]
+    let values: [u64; 5] = [g.stage_kills.to_u64(), g.stage_best.to_u64(), std.f32.max(g.ship.life, 0.0).to_u64(), g.lives.to_u64(), g.stage_bonus]
+    for i in 0..5u64 {
+        let q = std.f32.clamp((t - 0.9 - i.to_f32() * 0.65) * 2.2, 0.0, 1.0)
+        if q > 0.0 {
+            let y = 90 + i.to_i32() * 13 + (if i == 4 { 4 } else { 0 })
+            let value = "${(values[i].to_f32() * q + 0.5).to_u64()}"
+            let low: u32 = if i == 4 { 0xFFFFD050 } else { 0xFFE0A888 }
+            c.text(names[i], 92, y, 1, 0xFFFFF4E8, low, weight(k))
+            c.text(value, 292 - text_width(value, 1), y, 1, 0xFFFFFFFF, low, weight(k))
+        }
+    }
+    if t > LAP_SKIP_S && (t * 2.0).to_u32() % 2 == 0 { c.text_mid("SPACE - DIVE", 178, 1, 0xFFFFFFFF, 0xFFFFC080, weight(k)) }
+}
+
+/// Two small lamps for an organ's level, centred on device column `cx`.
+pub fn draw_pips(mut c: Canvas, cx: i32, y: i32, level: u8) {
+    for n in 0..2i32 {
+        let lit = n < level.to_i32()
+        for yy in 0..5i32 { for xx in 0..7i32 { c.blend(cx - 9 + n * 11 + xx, y + yy, if lit { 0xFFFFD060 } else { 0xFF3A2838 }, 256) } }
+    }
+}
+
+/// A bar cut into cells, with the last loss shown pale behind it.
+priv fn draw_bar(mut c: Canvas, x: i32, y: i32, w: i32, fill: f32, ghost: f32, low: u32, high: u32) {
+    let px = x * RES
+    let py = y * RES
+    let pw = w * RES
+    for yy in -4..14i32 {
+        for xx in -4..pw + 4 {
+            // Slanted ends
+            if xx + yy > -4 && xx + yy < pw + 10 {
+                let edge = yy == -4 || yy == 13 || xx + yy == -3 || xx + yy == pw + 9
+                c.blend(px + xx, py + yy, if edge { 0xFF5A3048 } else { 0xFF06040A }, 215)
+            }
+        }
+    }
+    let n = (fill * pw.to_f32()).to_i32()
+    let m = (ghost * pw.to_f32()).to_i32()
+    for yy in 0..10i32 {
+        for xx in 0..std.num.max(n, m) {
+            if xx % 10 < 8 {
+                let col = if xx < n { mix_rgb(high, low, (yy * 24).to_u32()) } else { 0xFFE8C8B0 }
+                c.blend(px + xx, py + yy, if yy == 1 && xx < n { add_rgb(col, 0x00403030) } else { col }, 245)
+            }
+        }
+    }
+}
+
+/// One of the three bags in the hold.
+priv fn draw_bag(mut c: Canvas, x: f32, y: f32, full: bool, time: f32) {
+    c.fill_rect(x.to_i32(), y.to_i32(), 8, 11, 0xFF2A2230, 230)
+    c.fill_rect(x.to_i32() + 3, y.to_i32() - 2, 2, 2, 0xFFB0B8C8, 256)
+    if full {
+        let slop = (std.f32.sin(time * 3.0 + x) * 0.9).to_i32()
+        c.fill_rect(x.to_i32() + 1, y.to_i32() + 2 + slop, 6, 8 - slop, 0xFFC01020, 256)
+        c.fill_rect(x.to_i32() + 2, y.to_i32() + 3 + slop, 1, 5, 0xFFFF9088, 200)
+    } else {
+        c.fill_rect(x.to_i32() + 1, y.to_i32() + 8, 6, 1, 0xFF4A0810, 256)
+    }
+}
+
+/// What you have become: five sockets between the bags and the blood bar, dark until an organ fills them.
+priv fn draw_organ_strip(g: Game, art: Art, mut c: Canvas) {
+    for kind in 0..5u32 {
+        let level = organ_level(g.organs, kind)
+        let x = 170.0 + kind.to_f32() * 22.0
+        c.fill_rect(x.to_i32() - 9, 266, 18, 19, 0xFF06040A, 190)
+        if level > 0 { c.fill_rect(x.to_i32() - 9, 284, 18, 1, ORGAN_HUES[kind.to_u64()], 256) }
+        c.blit_pose(art.organs[kind.to_u64()], x, 273.0, Pose { sx: 0.42, sy: 0.42, tint: 0xFF1C1420, k: if level == 0 { 215 } else { 0 } })
+        draw_pips(mut c, x.to_i32() * RES + 1, 562, level)
+        // A thin line in the organ's colour fills until it can fire again
+        let ready = match kind {
+            0 => if level > 1 { 1.0 - g.ship.ray_wait / RAY_PERIOD_S } else { 1.0 - g.ship.eye_wait / EYE_PERIOD_S }
+            1 => if level > 1 { 1.0 - g.ship.saw_wait / SAW_PERIOD_S } else { 1.0 }
+            2 => 1.0 - g.ship.bile_wait / BILE_PERIOD_S
+            3 => 1.0 - g.ship.arc_wait / ARC_PERIOD_S
+            _ => 1.0 - g.ship.heart_wait / HEART_PERIOD_S
+        }
+        if level > 0 && ready > 0.0 { for q in 0..(std.f32.min(ready, 1.0) * 32.0).to_i32() { c.blend(x.to_i32() * RES - 16 + q, 532, ORGAN_HUES[kind.to_u64()], 240) } }
+    }
+}
+
+/// The bars, bags and organs along the bottom. The ship can fly this low, so they go under the hit point
+/// and under enemy shots.
+pub fn draw_low_hud(g: Game, art: Art, mut c: Canvas) {
+    let s = g.ship
+    let body = if g.organs.count() >= 4 { "FLESH" } else { "HULL" }
+    let critical = s.life < 30.0
+    c.text(if critical { "CRITICAL" } else { body }, 8, 266, 1, 0xFFFFE8D8, if critical { 0xFFFF3040 } else { 0xFFE08070 }, 256)
+    draw_io_pulse(g, mut c)
+    draw_bar(mut c, 8, 276, 96, std.f32.max(s.life, 0.0) / LIFE_MAX, std.f32.max(s.shown_life, 0.0) / LIFE_MAX, 0xFF6A0A10, if s.life < 30.0 && (g.t * 6.0).to_u32() % 2 == 0 { 0xFFFFFFFF } else { 0xFFFF5040 })
+    let full = s.blood >= BLOOD_MAX
+    let label = if full { "NOVA READY - X" } else { "BLOOD" }
+    c.text(label, 376 - text_width(label, 1), 266, 1, 0xFFFFE8D8, if full && (g.t * 5.0).to_u32() % 2 == 0 { 0xFFFFFFFF } else { 0xFFE04040 }, 256)
+    draw_bar(mut c, 280, 276, 96, s.blood / BLOOD_MAX, 0.0, 0xFF3A0006, 0xFFC01020)
+    for i in 0..LIVES { draw_bag(mut c, 116.0 + i.to_f32() * 11.0, 271.0, i < g.lives, g.t) }
+    draw_organ_strip(g, art, mut c)
+}
+
+/// Score, boss life and banners. Enemy shots are drawn over them.
+pub fn draw_hud(g: Game, mut c: Canvas) {
+    let score = "${(g.shown_score + 0.5).to_u64()}"
+    c.text(score, 376 - text_width(score, 2), 8, 2, 0xFFFFF4E0, 0xFFE09060, 256)
+    if g.chain > 4 {
+        // The bar is the time you have left for the next kill
+        let words = "CHAIN ${g.chain}  X${1 + std.num.min(g.chain, 40) / 10}.${std.num.min(g.chain, 40) % 10}"
+        c.text(words, 376 - text_width(words, 1), 26, 1, 0xFFFFD060, 0xFFE05020, 256)
+        let left = (std.f32.clamp(g.chain_t / 1.8, 0.0, 1.0) * 100.0).to_i32()
+        for q in 0..left { for yy in 0..3i32 { c.blend(751 - q, 72 + yy, 0xFFFFB040, 230) } }
+    }
+    draw_way_down(g, mut c)
+    draw_incoming(g, mut c)
+    for p in g.popups {
+        let k = std.f32.min(p.t * 3.0, 1.0)
+        let words = "+${p.score}"
+        c.text_px(words, (p.x * RES_F).to_i32() - text_width(words, 2) / 2, ((p.y - (1.0 - p.t) * 16.0) * RES_F).to_i32(), 2, 0xFFFFFFFF, 0xFFFFC050, weight(k))
+    }
+
+    if g.boss() is .Some(b) {
+        let name = foe_name(b.kind)
+        draw_boss_card(b, mut c)
+        c.text_mid(name, 7, 1, 0xFFFFF0D8, 0xFFE05040, 256)
+        draw_bar(mut c, 112, 18, 160, std.f32.max(b.life, 0.0) / b.life_max, 0.0, 0xFF501008, 0xFFFF7030)
+        // Where the last stand and the second form wait
+        for yy in -6..16i32 { for xx in 0..3i32 { c.blend(288 + xx, 36 + yy, if b.phase >= 5000 { 0xFF5A3048 } else { 0xFFFF5040 }, 256) } }
+        for yy in -6..16i32 { for xx in 0..3i32 { c.blend(382 + xx, 36 + yy, if b.phase >= 1000 { 0xFF5A3048 } else { 0xFFFFF0C0 }, 256) } }
+    }
+    if g.mode is .Descent { draw_tally(g, mut c) }
+    if g.banner_t > 0.0 && !g.paused && g.boss() is .None {
+        let k = weight(std.f32.min(g.banner_t * 2.0, 1.0))
+        let slide = (std.f32.max(g.banner_t - 3.1, 0.0) * 60.0).to_i32()
+        let size: i32 = if text_width(g.banner, 3) < 370 { 3 } else { 2 }
+        c.text_mid(g.banner, 92 - slide, size, 0xFFFFE8D0, 0xFFC01018, k)
+        c.text_mid(g.banner_low, 120 - slide, 1, 0xFFFFF0E0, 0xFFE0A080, k)
+    }
+}
+

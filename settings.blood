@@ -1,0 +1,186 @@
+/// The settings: what they are, the menu that changes them, and the file that keeps them. The same menu opens
+/// from the title and is the pause screen.
+namespace bloodrun
+
+/// Rows of the menu, top to bottom. The first one leaves it, so space always gets you straight back.
+pub const SETTINGS: [str; 13] = ["BACK", "OVERALL VOLUME", "MUSIC", "EFFECTS", "SOUND SET", "SOUND OF EACH WORLD", "SCREEN SHAKE", "HIT FLASH", "HIT STOP", "SCANLINES", "GORE", "BLOOD ON THE GLASS", "LIGHT"]
+/// The rows that are volumes.
+pub fn is_volume(row: u32) -> bool { row >= 1 && row <= 3 }
+
+/// The sets of sounds. The game opens with the lo-fi worlds. The generated set keeps the recorded explosions.
+pub const SOUNDS_ORIGINAL: u32 = 0
+pub const SOUNDS_GENERATED: u32 = 1
+pub const SOUNDS_RECORDED: u32 = 2
+/// The original recipe with a theme for each world.
+pub const SOUNDS_WORLDS: u32 = 3
+/// Rough sounds play as they always did: no room, no echo.
+pub fn is_lofi(sounds: u32) -> bool { sounds == SOUNDS_ORIGINAL || sounds == SOUNDS_WORLDS }
+priv const SOUND_SETS: [str; 4] = ["ORIGINAL", "GENERATED", "RECORDED", "LO-FI WORLDS"]
+pub const SOUND_SET_ROW: u32 = 4
+
+/// Names in the file, in the order of `SETTINGS`. Old files keep working when rows are added.
+priv const KEPT: [str; 13] = ["", "overall", "music", "effects", "sounds", "places", "shake", "flash", "hit_stop", "scanlines", "gore", "glass", "light"]
+
+/// The value of a row: a volume from 0 to 10, or 1 for on.
+pub fn setting(f: FeelSwitches, row: u32) -> u32 {
+    let on = match row {
+        1 => return f.overall
+        2 => return f.music
+        3 => return f.effects
+        SOUND_SET_ROW => return f.sounds
+        5 => f.places
+        6 => f.shake
+        7 => f.flash
+        8 => f.hit_stop
+        9 => f.crt
+        10 => f.gore
+        11 => f.glass
+        12 => f.light
+        _ => false
+    }
+    if on { 1 } else { 0 }
+}
+
+/// Changes a row. Values out of range are brought back into it.
+pub fn set_setting(mut f: FeelSwitches, row: u32, value: u32) {
+    let on = value > 0
+    let step = std.num.min(value, 10)
+    match row {
+        1 => f.overall = step
+        2 => f.music = step
+        3 => f.effects = step
+        SOUND_SET_ROW => f.sounds = std.num.min(value, 3)
+        5 => f.places = on
+        6 => f.shake = on
+        7 => f.flash = on
+        8 => f.hit_stop = on
+        9 => f.crt = on
+        10 => f.gore = on
+        11 => f.glass = on
+        12 => f.light = on
+        _ => {}
+    }
+}
+
+/// How long a held arrow waits before it repeats, and how fast it repeats, in steps of the game.
+priv const HOLD_STEPS: u32 = 18
+priv const REPEAT_STEPS: u32 = 5
+
+/// One step of the menu. Arrows move and change, space changes or leaves, escape leaves.
+pub fn step_menu(mut g: Game, keys: u32, pressed: u32) {
+    let arrows = keys & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT)
+    g.menu_hold = if arrows != 0 && pressed & arrows == 0 { g.menu_hold + 1 } else { 0 }
+    let again = g.menu_hold >= HOLD_STEPS && (g.menu_hold - HOLD_STEPS) % REPEAT_STEPS == 0
+    let go = if again { pressed | arrows } else { pressed }
+    let rows = SETTINGS.len().to_u32()
+    if go & KEY_UP != 0 { g.menu_row = (g.menu_row + rows - 1) % rows }
+    if go & KEY_DOWN != 0 { g.menu_row = (g.menu_row + 1) % rows }
+    if go & (KEY_UP | KEY_DOWN) != 0 { g.cues.push(Cue { clip: CLIP_ORB, gain: 0.2, pitch: 0.75 }) }
+    let press = pressed & (KEY_START | KEY_FIRE) != 0
+    if pressed & (KEY_PAUSE | KEY_MENU) != 0 || (press && g.menu_row == 0) {
+        close_menu(mut g)
+        return
+    }
+    let row = g.menu_row
+    if row == 0 { return }
+    let was = setting(g.feel, row)
+    let now = was
+    if is_volume(row) {
+        if go & KEY_LEFT != 0 && was > 0 { now = was - 1 }
+        if go & KEY_RIGHT != 0 && was < 10 { now = was + 1 }
+    } else if row == SOUND_SET_ROW {
+        if go & KEY_RIGHT != 0 || press { now = (was + 1) % 4 } else if go & KEY_LEFT != 0 { now = (was + 3) % 4 }
+    } else if go & (KEY_LEFT | KEY_RIGHT) != 0 || press { now = 1 - was }
+    if now != was {
+        let f = g.feel
+        set_setting(mut f, row, now)
+        g.feel = f
+        // A volume is judged by ear: the effects row answers with an explosion, the others with a blip
+        if row == 11 { g.lens.wipe() }
+        if row == SOUND_SET_ROW || row == 5 {
+            // A taste of it: steel, flesh and a roar
+            g.cues.push(Cue { clip: CLIP_HIT, gain: 0.5 })
+            g.cues.push(Cue { clip: CLIP_SPLAT, gain: 0.7 })
+            g.cues.push(Cue { clip: CLIP_ROAR, gain: 0.7 })
+        } else if row == 3 || row == 1 { g.cues.push(Cue { clip: CLIP_BOOM, gain: 0.7 }) } else { g.cues.push(Cue { clip: CLIP_ORB, gain: 0.35 }) }
+    }
+}
+
+pub fn open_menu(mut g: Game) {
+    g.menu_row = 0
+    g.menu_hold = 0
+    g.settings_open = true
+    g.ship.nova_want = 0.0
+}
+
+priv fn close_menu(mut g: Game) {
+    g.settings_open = false
+    g.paused = false
+    g.settings_dirty = true
+    g.cues.push(Cue { clip: CLIP_ORB, gain: 0.35, pitch: 1.5 })
+}
+
+pub fn draw_settings(g: Game, mut c: Canvas) {
+    c.fill_rect(0, 0, 384, 288, 0xFF080004, 226)
+    c.text_mid(if g.paused { "PAUSED" } else { "SETTINGS" }, 22, 4, 0xFFFFE8D0, 0xFFC01018, 256)
+    for row in 0..SETTINGS.len().to_u32() {
+        let y = 62 + row.to_i32() * 15 + (if row == 0 { 0 } else if row < 6 { 5 } else { 10 })
+        let here = row == g.menu_row
+        let low: u32 = if here { 0xFFFFC040 } else { 0xFFD09888 }
+        if here {
+            c.fill_rect(52, y - 4, 280, 14, 0xFF5A1020, 170)
+            c.fill_rect(52, y - 4, 2, 14, 0xFFFFC040, 256)
+        }
+        let name = if row == 0 && g.paused { "RESUME" } else { SETTINGS[row.to_u64()] }
+        c.text(name, 62, y, 1, 0xFFFFF4E8, low, 256)
+        let value = setting(g.feel, row)
+        if is_volume(row) {
+            for i in 0..10i32 {
+                // Taller as it gets louder
+                let h = 3 + i * 7 / 10
+                c.fill_rect(212 + i * 9, y + 8 - h, 7, h, if i < value.to_i32() { if here { 0xFFFFC040 } else { 0xFFE06048 } } else { 0xFF3A2430 }, 256)
+            }
+            let words = if g.feel.mute { "MUTE" } else { "$value" }
+            c.text(words, 324 - text_width(words, 1), y, 1, 0xFFFFFFFF, low, 256)
+        } else if row > 0 {
+            let words = if row == SOUND_SET_ROW { SOUND_SETS[value.to_u64()] } else if row == 5 && g.feel.sounds == SOUNDS_ORIGINAL { "NOT IN ORIGINAL" } else if row == 5 && g.feel.sounds == SOUNDS_WORLDS { "BUILT IN" } else if value > 0 { "ON" } else { "OFF" }
+            c.text(words, 324 - text_width(words, 1), y, 1, 0xFFFFFFFF, if row == SOUND_SET_ROW || (value > 0 && !(row == 5 && is_lofi(g.feel.sounds))) { low } else { 0xFF807078 }, 256)
+        }
+    }
+    c.text_mid("ARROWS CHOOSE AND CHANGE   ESC BACK   M MUTE", 274, 1, 0xFFE8E8FF, 0xFF90A0C0, 256)
+}
+
+// The file
+
+pub fn settings_path(home: str) -> str { "$home/Library/Application Support/Blood Run/settings.txt" }
+
+pub fn settings_text(f: FeelSwitches) -> str {
+    let out = ""
+    for row in 1..SETTINGS.len().to_u32() { out.push("${KEPT[row.to_u64()]} ${setting(f, row)}\n") }
+    out
+}
+
+/// Reads settings from text. Lines that make no sense are skipped, and what is missing keeps its default.
+pub fn parse_settings(text: str) -> FeelSwitches {
+    let f = FeelSwitches {}
+    for line in text.split("\n") {
+        for row in 1..SETTINGS.len().to_u32() {
+            let name = "${KEPT[row.to_u64()]} "
+            if line.starts_with(name) {
+                let value = try { std.num.parse_u64(line[name.len()..line.len()].trim())? } catch { _ => continue }
+                set_setting(mut f, row, std.num.min(value, 10).to_u32())
+            }
+        }
+    }
+    f
+}
+
+pub fn load_settings(path: str) -> FeelSwitches needs { std.sys.Fs } {
+    try { parse_settings(std.sys.Fs.read_text(path)?) } catch { _ => FeelSwitches {} }
+}
+
+pub fn save_settings(path: str, f: FeelSwitches) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    let text = settings_text(f)
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+}

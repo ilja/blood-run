@@ -1,0 +1,322 @@
+/// The story: a briefing before the first run, radio calls during it, and what happens at the clinic.
+namespace bloodrun
+
+pub const CARDS: u32 = 4
+priv const LETTERS_PER_S: f32 = 38.0
+
+priv const BRIEFING: [str; 4] = [
+    "ACHERON CITY, 2199. THE RAIN BEGAN THE NIGHT THEY DRILLED INTO HELL. IT HAS NOT STOPPED.",
+    "SAINT IO WROTE THE CODE THAT KEEPS THE GATE SHUT, AND LOCKED IT TO HER OWN PULSE. SHE IS DYING. WHEN HER HEART STOPS, THE GATE OPENS.",
+    "HER BLOOD TYPE IS EXTINCT. THREE BAGS WERE LEFT IN A CORPORATE VAULT. LAST NIGHT YOU STOLE THEM.",
+    "HER CLINIC IS HIDDEN WHERE NOBODY WOULD LOOK: AT THE BOTTOM OF HELL. FLY LOW. DO NOT SPILL HER.",
+]
+
+pub fn briefing_done(card: u32, t: f32) -> bool { t * LETTERS_PER_S >= BRIEFING[card.to_u64()].len().to_f32() }
+
+/// What the ending says, by how many bags survived the trip.
+pub fn ending_lines(bags: u32) -> str {
+    match bags {
+        3 => "THREE BAGS, NOT A DROP SPILLED. SAINT IO OPENS HER EYES AND THE GATE SLAMS SHUT. ABOVE, THE RAIN STOPS."
+        2 => "TWO BAGS. IT IS ENOUGH. HER HEART FINDS ITS RHYTHM, AND THE GATE GRINDS SHUT."
+        _ => "ONE BAG. BARELY ENOUGH. HER HEART STUTTERS, THEN HOLDS. SO DOES THE GATE. FOR NOW."
+    }
+}
+
+/// Text broken between words into lines of `cols` letters. Only the first `shown` letters are drawn.
+pub fn Canvas.text_wrap(mut c: Canvas, s: str, x: i32, y: i32, cols: u64, size_px: i32, shown: u64, top: u32, low: u32) {
+    let at: u64 = 0
+    let line: i32 = 0
+    while at < s.len() && at < shown {
+        let end = std.num.min(at + cols, s.len())
+        if end < s.len() {
+            while end > at && s.byte(end) != ' ' { end -= 1 }
+        }
+        let stop = std.num.min(end, shown)
+        c.text_px(s[at..stop], x * RES, y * RES + line * size_px * 10, size_px, top, low, 256)
+        at = end + 1
+        line += 1
+    }
+}
+
+/// The skyline seen from the street: four ranks of towers in the rain, lit from below.
+pub fn draw_skyline(mut c: Canvas, art: Art, time: f32, drift: f32) {
+    for y in c.top..c.low {
+        let v = y.to_f32() / c.h.to_f32()
+        let sky = mix_rgb(mix_rgb(0xFF05060F, 0xFF241038, weight(v * 1.1)), 0xFFB03848, weight(std.f32.max(v - 0.55, 0.0) * 1.3))
+        for x in 0..c.w { c.px[c.index(x, y)] = sky }
+    }
+    c.glow(270.0, 250.0, 190.0, 0xFF902838, 0.7)
+    for rank in 0..4i32 {
+        // Beyond the first towers, the old war: clouds that have been standing there for years
+        if rank == 2 {
+            for i in 0..3u32 {
+                let n = i.to_f32()
+                let size = 1.0 - n * 0.2
+                let x = std.f32.rem_euclid(384.0 - n * 170.0 - time * (1.6 - n * 0.3), 470.0) - 40.0
+                let swell = std.f32.sin(time * 0.3 + n * 2.0) * 0.012
+                c.glow(x, 108.0 + n * 12.0, 90.0 * size, 0xFFB04820, 0.5)
+                c.blit_pose(art.mushroom, x, 138.0 + n * 8.0, Pose { sx: size + swell, sy: size + swell * 2.0, tint: 0xFF5A2A48, k: 96 + i * 40 })
+            }
+        }
+        let near = rank.to_f32() / 3.0
+        let wide = 34 + rank * 22
+        // Each rank slides at its own speed, by fractions of a pixel
+        let slide = time * (3.0 + near * 12.0) + drift * near
+        let whole = std.f32.floor(slide).to_i32()
+        let t = ((slide - whole.to_f32()) * 256.0).to_u32()
+        let haze = mix_rgb(0xFF43203F, 0xFF07080F, weight(0.25 + near * 0.75))
+        for y in std.num.max(c.top, 30 + rank * 60)..c.low {
+            let ahead = skyline_pixel(rank, near, wide, haze, whole, y)
+            for x in 0..c.w {
+                let p = ahead
+                ahead = skyline_pixel(rank, near, wide, haze, whole + x + 1, y)
+                if p != 0 || ahead != 0 {
+                    let i = c.index(x, y)
+                    let under = c.px[i]
+                    c.px[i] = mix_rgb(if p == 0 { under } else { p }, if ahead == 0 { under } else { ahead }, t)
+                }
+            }
+        }
+        // Lamps on the tallest masts
+        for b in whole / wide..(whole + c.w) / wide + 1 {
+            let tall = hash_unit(b, rank, 121)
+            if tall > 0.62 && std.f32.fract(time * 0.6 + tall * 5.0) < 0.35 {
+                c.glow(((b * wide + wide / 2).to_f32() - slide) / 2.0, (tower_top(rank, near, wide, b, wide / 2) - 34).to_f32() / 2.0, 5.0, 0xFFFF2020, 1.0)
+            }
+        }
+    }
+}
+
+/// The height of tower `b` of a rank, `inside` device pixels from its left edge. Some have a step.
+priv fn tower_top(rank: i32, near: f32, wide: i32, b: i32, inside: i32) -> i32 {
+    let step = if inside < wide / 4 && hash_unit(b, rank, 122) > 0.4 { 26 } else { 0 }
+    190 + rank * 62 - (hash_unit(b, rank, 121) * (150.0 - near * 40.0)).to_i32() + step
+}
+
+/// One pixel of a rank of towers, `gx` along the street, or 0 where there is sky.
+priv fn skyline_pixel(rank: i32, near: f32, wide: i32, haze: u32, gx: i32, y: i32) -> u32 {
+    let b = gx / wide
+    let inside = gx % wide
+    let top = tower_top(rank, near, wide, b, inside)
+    if y < top { return if inside == wide / 2 && y >= top - 34 && hash_unit(b, rank, 121) > 0.62 { haze } else { 0 } }
+    let deep = (y - top).to_f32() / 300.0
+    let col = mix_rgb(haze, 0xFF9A3048, weight(deep * (0.5 - near * 0.3)))
+    let cell = 5 + rank
+    let lit = hash2(b * 64 + inside / cell, (y - top) / (cell + 2), 123 + rank.to_u32())
+    if lit % 100 < 24 && inside % cell > 1 && (y - top) % (cell + 2) > 2 && y - top > 6 {
+        let hue: u32 = match lit % 7 { 0 => 0xFF20C8E8, 1 => 0xFFFF3088, _ => 0xFFFFB860 }
+        // Lower floors are lost in the haze
+        col = mix_rgb(col, hue, ((90.0 + near * 80.0) * std.f32.clamp(1.0 - deep * 0.8, 0.15, 1.0)).to_u32())
+    }
+    if inside < 2 { col = add_rgb(col, 0x00241430) }
+    0xFF000000 | col
+}
+
+/// Rain falling past the glass.
+pub fn draw_rain(mut c: Canvas, time: f32, count: i32, color: u32, slant: f32, length: i32) {
+    for i in 0..count {
+        let speed = 620.0 + hash_unit(i, 1, 131) * 520.0
+        let y = std.f32.rem_euclid(hash_unit(i, 2, 131) * 700.0 + time * speed, 700.0) - 60.0
+        let x = std.f32.rem_euclid(hash_unit(i, 3, 131) * 860.0 + time * speed * slant, 860.0) - 40.0
+        let k = 40 + hash2(i, 4, 131) % 90
+        for s in 0..length { c.add((x + s.to_f32() * slant).to_i32(), y.to_i32() + s, scale_rgb(color, k)) }
+    }
+}
+
+/// A heart trace. `beat` false is a flat line.
+priv fn draw_pulse(mut c: Canvas, x: i32, y: i32, w: i32, time: f32, color: u32, beat: bool) {
+    let last: i32 = 0
+    for i in 0..w {
+        let t = std.f32.rem_euclid(i.to_f32() / w.to_f32() * 3.0 - time * 0.55, 1.0)
+        let bump = if !beat { 0.0 } else if t < 0.05 { t * 60.0 } else if t < 0.1 { 3.0 - (t - 0.05) * 240.0 } else if t < 0.16 { -9.0 + (t - 0.1) * 150.0 } else { 0.0 }
+        let v = (bump * 5.0).to_i32()
+        for yy in std.num.min(last, v)..std.num.max(last, v) + 2 { c.add(x + i, y - yy, scale_rgb(color, 60 + (i * 196 / w).to_u32())) }
+        last = v
+    }
+}
+
+priv fn draw_clinic(mut c: Canvas, art: Art, time: f32, awake: bool) {
+    c.fill_rect(0, 206, 384, 82, 0xFF05040A, 256)
+    c.blit(art.clinic, 192.0, 106.0, 0, 0)
+    // Her heart, two blows and a rest
+    let rate: f32 = if awake { 1.2 } else { 0.52 }
+    let t = std.f32.fract(time * rate)
+    let beat = std.f32.max(1.0 - t * 9.0, 0.0) + std.f32.max(0.7 - std.f32.abs(t - 0.2) * 9.0, 0.0)
+    let hue: u32 = if awake { 0xFF40E0FF } else { 0xFFFF4060 }
+    // The corners are dark; the light is over the bed
+    for y in c.top..c.low {
+        for x in 0..c.w {
+            let d = std.f32.hypot((x - 384).to_f32() / 450.0, (y - 170).to_f32() / 300.0)
+            let i = c.index(x, y)
+            c.px[i] = scale_rgb(c.px[i], (std.f32.clamp(1.12 - d * 0.78, 0.2, 1.0) * 256.0).to_u32()) | 0xFF000000
+        }
+    }
+    for i in 0..CANDLES.len() {
+        let (x, y, _) = CANDLES[i]
+        let waver = 0.75 + 0.25 * smooth_noise(time * 6.0, i.to_f32() * 7.0, 212)
+        c.glow(x, y - 3.0, 30.0 * waver, 0xFF9A5018, 0.75)
+        c.glow(x + 0.6, y - 6.0 - waver * 2.0, 4.0, 0xFFFFC860, 1.2)
+    }
+    c.glow(192.0, 64.0, 92.0, if awake { 0xFF206878 } else { 0xFF183C58 }, 0.75)
+    let breath = std.f32.sin(time * 1.4) * 0.5
+    let saint: view Sprite = if awake { art.saint_awake } else { art.saint_asleep }
+    c.shadow(saint, 196.0, 113.0, 150)
+    c.blit_smooth(saint, 192.0, 106.0 + breath, Grade { light: if awake { 0xFFFFFFFF } else { 0xFFD8DCF0 } })
+    // The lock and the heart, lit from inside
+    c.glow(192.0, 50.0 + breath, 11.0, if awake { 0xFF30D0F0 } else { 0xFFF03070 }, 0.6 + 0.3 * std.f32.sin(time * 2.0))
+    c.glow(192.0, 182.0 + breath, 16.0 + beat * 16.0, hue, 0.4 + beat * 0.7)
+    c.disc(192.0, 182.0 + breath, 4.0 + beat * 2.4, mix_rgb(0xFF701020, 0xFFFFD0C0, weight(beat)), 230)
+    // Steam, or incense
+    for i in 0..5i32 {
+        let up = std.f32.fract(time * 0.09 + i.to_f32() * 0.2)
+        c.glow(96.0 + i.to_f32() * 48.0 + std.f32.sin(time * 0.7 + i.to_f32()) * 9.0, 190.0 - up * 170.0, 26.0, 0xFF304048, std.f32.sin(up * 3.1416) * 0.4)
+    }
+    let good: u32 = 0xFF30FFB0
+    let bad: u32 = 0xFFFF3050
+    draw_pulse(mut c, 54, 198, 124, time * (if awake { 1.6 } else { 0.7 }), if awake { good } else { bad }, true)
+    c.text_px(if awake { "PULSE 72" } else { "PULSE 31" }, 58, 172, 2, 0xFFFFFFFF, if awake { good } else { bad }, 230)
+    c.text_px("GATE", 652, 78, 2, 0xFFFFFFFF, 0xFF20C8E8, 230)
+    c.text_px(if awake { "HOLDS" } else { "FAILS" }, 652, 100, 2, 0xFFFFFFFF, if awake { good } else if (time * 2.0).to_u32() % 2 == 0 { bad } else { 0xFF601020 }, 230)
+}
+
+/// The dark strip the words sit on.
+priv fn draw_caption(mut c: Canvas, words: str, t: f32) {
+    c.fill_rect(0, 206, 384, 82, 0xFF05040A, 225)
+    c.fill_rect(0, 206, 384, 1, 0xFFFF2890, 256)
+    c.text_wrap(words, 22, 218, 56, 2, (t * LETTERS_PER_S).to_u64(), 0xFFFFF4E8, 0xFFE8A898)
+}
+
+pub fn draw_briefing(g: Game, art: Art, mut c: Canvas) {
+    let t = g.mode_t
+    match g.card {
+        0 => {
+            draw_skyline(mut c, art, g.t, 0.0)
+            // The hologram that sold them hell
+            let tear = if hash_unit((g.t * 9.0).to_i32(), 1, 151) > 0.85 { 9.0 } else { 0.0 }
+            draw_ghost(mut c, art.foes[RED_KING.to_u64() * FRAMES], 262.0 + tear, 92.0, 0xFF20B8E8, g.t)
+            draw_rain(mut c, g.t, 260, 0xFF90B0E0, 0.12, 15)
+        }
+        1 => draw_clinic(mut c, art, g.t, false)
+        2 => {
+            draw_skyline(mut c, art, g.t * 6.0, 900.0)
+            let bob = std.f32.sin(g.t * 1.6) * 5.0
+            c.glow(192.0, 118.0 + bob, 110.0, 0xFF302060, 0.9)
+            c.glow(170.0, 190.0 + bob, 40.0, 0xFF3078FF, 1.2)
+            c.glow(214.0, 190.0 + bob, 40.0, 0xFF3078FF, 1.2)
+            c.blit_smooth(art.hero, 192.0, 108.0 + bob, Grade {})
+            draw_tank(mut c, 192.0, 108.0 + bob + 27.2, 3.2, 1.0, g.t)
+            c.text_px("CARGO: SAINT IO", 566, 250, 2, 0xFFFFFFFF, 0xFFFF3050, 230)
+            c.text_px("3 BAGS, LIVING", 566, 272, 2, 0xFFFFFFFF, 0xFFFF3050, 230)
+            c.text_px("LEFT WING: YOURS", 16, 236, 2, 0xFFFFFFFF, 0xFF20C8E8, 200)
+            c.text_px("RIGHT WING: STOLEN", 756 - text_width("RIGHT WING: STOLEN", 2), 208, 2, 0xFFFFFFFF, 0xFFFF2890, 200)
+            draw_rain(mut c, g.t, 200, 0xFF90B0E0, 0.3, 22)
+        }
+        _ => {
+            // The way down, drawn as a slice through the city
+            for y in c.top..c.low {
+                let v = y.to_f32() / 69.0
+                let (low, high): (u32, u32) = match std.num.min(v.to_i32(), 5) { 0 => (0xFF0A1020, 0xFF1C2A40), 1 => (0xFF3A0E1A, 0xFF7A2834), 2 => (0xFF0A1C20, 0xFF285058), 3 => (0xFF140A20, 0xFF50208A), 4 => (0xFF3A4654, 0xFF8A9CAC), _ => (0xFF200806, 0xFFB03808) }
+                let band = mix_rgb(low, high, weight(std.f32.fract(v)))
+                for x in 0..c.w {
+                    let n = cloud_noise(x.to_f32() * 0.02, y.to_f32() * 0.05, 152, 3)
+                    c.px[c.index(x, y)] = 0xFF000000 | scale_rgb(band, 150 + (n * 200.0).to_u32())
+                }
+            }
+            let names: [str; 6] = ["ACHERON CITY", "THE BLEED", "THE DROWNED MILE", "THE BLACK FOUNDRY", "NUCLEAR WINTER", "HELL"]
+            for i in 0..6u64 { c.text_px(names[i], 40, 24 + i.to_i32() * 69, 3, 0xFFFFFFFF, 0xFFFF9070, 235) }
+            let done = std.f32.min(t * 0.4, 1.0)
+            for k in 0..110u32 {
+                let q = k.to_f32() / 110.0
+                if q < done {
+                    let x = 270.0 + std.f32.sin(q * 11.0) * 44.0
+                    if k % 3 != 0 { c.disc(x, 14.0 + q * 172.0, 1.3, 0xFFFF2890, 256) }
+                }
+            }
+            c.glow(270.0 + std.f32.sin(11.0) * 44.0, 188.0, 16.0 + std.f32.sin(g.t * 6.0) * 4.0, 0xFF30FFB0, done)
+            if done >= 1.0 { c.text_px("CLINIC", 488, 364, 3, 0xFFFFFFFF, 0xFF30FFB0, 256) }
+        }
+    }
+    draw_caption(mut c, BRIEFING[g.card.to_u64()], t)
+    c.text(if briefing_done(g.card, t) { "SPACE - NEXT" } else { "SPACE" }, 22, 274, 1, 0xFFFFFFFF, 0xFFFFB080, 200)
+    c.text("ESC - SKIP", 300, 274, 1, 0xFFC0B0B8, 0xFF806870, 200)
+}
+
+/// A see-through projection of a sprite: one colour, scan lines, added to the picture.
+pub fn draw_ghost(mut c: Canvas, s: Sprite, x: f32, y: f32, hue: u32, time: f32) {
+    let ox = (x * RES_F).to_i32() - s.w / 2
+    let oy = (y * RES_F).to_i32() - s.h / 2
+    let roll = (time * 40.0).to_i32()
+    for yy in 0..s.h {
+        let line = (yy + roll) % 4
+        if line < 3 {
+            for xx in 0..s.w {
+                let p = s.px[(yy * s.w + xx).to_u64()]
+                if p != 0 {
+                    let lum = (((p >> 16) & 0xFF) + ((p >> 8) & 0xFF) * 2 + (p & 0xFF)) / 4
+                    c.add(ox + xx, oy + yy, scale_rgb(hue, std.num.min(lum + 16, 230) * (if line == 0 { 2 } else { 3 }) / 4))
+                }
+            }
+        }
+    }
+}
+
+/// The blood in the ship's glass tank: a level that slops, with bubbles and a highlight.
+pub fn draw_tank(mut c: Canvas, x: f32, y: f32, size: f32, fill: f32, time: f32) {
+    let hw = (3.1 * size * RES_F).to_i32()
+    let hh = (5.3 * size * RES_F).to_i32()
+    let cx = (x * RES_F).to_i32()
+    let cy = (y * RES_F).to_i32()
+    for yy in -hh..hh {
+        for xx in -hw..hw {
+            let level = hh.to_f32() - fill * hh.to_f32() * 2.0 + std.f32.sin(time * 5.0 + xx.to_f32() / size * 0.35) * size * 0.7
+            let round = 1.0 - (xx * xx).to_f32() / (hw * hw).to_f32() * 0.6
+            if yy.to_f32() > level {
+                let bubble = hash_unit((xx.to_f32() / size).to_i32(), ((yy.to_f32() / size) + time * 9.0).to_i32(), 161) > 0.95
+                let top = yy.to_f32() < level + size
+                c.blend(cx + xx, cy + yy, scale_rgb(if bubble || top { 0xFFFF8070 } else { 0xFFD01020 }, weight(round)), 256)
+            }
+            if xx > -hw + hw / 3 && xx < - hw / 3 { c.add(cx + xx, cy + yy, 0x00302430) }
+        }
+    }
+}
+
+pub fn draw_ending(g: Game, art: Art, mut c: Canvas) {
+    let t = g.mode_t
+    let wake = t > 3.2
+    draw_clinic(mut c, art, g.t, wake)
+    let flash = if t > 3.2 && t < 3.9 { 1.0 - (t - 3.2) / 0.7 } else { 0.0 }
+    if flash > 0.0 { c.glow(192.0, 90.0, 260.0, 0xFF80E0FF, flash) }
+    draw_caption(mut c, ending_lines(g.lives), t)
+    if t > 5.0 {
+        c.text_wrap("SHE LOOKS AT WHAT IS LEFT OF YOUR SHIP. IT LOOKS BACK.", 22, 248, 56, 2, ((t - 5.0) * LETTERS_PER_S).to_u64(), 0xFFFFC8D8, 0xFFFF4080)
+    }
+    if t > 7.0 {
+        c.text("SCORE ${g.score}   KILLS ${g.kills}", 22, 270, 1, 0xFFFFF0E0, 0xFFE0A080, 256)
+        if g.new_best { c.text("A NEW BEST", 230, 270, 1, 0xFFFFFFFF, 0xFFFFD060, 256) }
+        if (t * 2.5).to_u32() % 2 == 0 { c.text("SPACE", 332, 270, 1, 0xFFFFFFFF, 0xFFFFC080, 256) }
+    }
+}
+
+/// Whether something of radius `r` at (x, y) touches the radio box.
+priv fn under_call(x: f32, y: f32, r: f32) -> bool { x - r < 224.0 && y - r < 58.0 && x + r > 8.0 && y + r > 8.0 }
+
+/// A call from Nyx: her face, static, and words typed out as she speaks.
+pub fn draw_call(g: Game, art: Art, mut c: Canvas) {
+    if g.call_t <= 0.0 { return }
+    let age = CALL_S - g.call_t
+    let open = std.f32.min(std.f32.min(age * 6.0, g.call_t * 6.0), 1.0)
+    let w = (216.0 * open).to_i32()
+    // It turns to glass while you or a foe are under it
+    let busy = under_call(g.ship.x, g.ship.y, 20.0) || g.boss() is .Some(_)
+    for f in g.foes { if under_call(f.x, f.y, foe_radius(f.kind)) { busy = true } }
+    c.fill_rect(8, 8, w, 50, 0xFF060812, if busy { 95 } else { 205 })
+    c.fill_rect(8, 8, w, 1, 0xFFFF2890, 230)
+    c.fill_rect(8, 57, w, 1, 0xFF18D8F0, 230)
+    if open < 1.0 { return }
+    c.blit(art.nyx, 30.0, 33.0, 0, 0)
+    for y in 9..57i32 {
+        if hash_unit(y, (g.t * 24.0).to_i32(), 171) > 0.93 { c.fill_rect(10, y, 40, 1, 0xFF18D8F0, 90) }
+    }
+    c.text_px("NYX", 108, 22, 2, 0xFFFFFFFF, 0xFFFF2890, 256)
+    c.text_wrap(g.call, 54, 21, 27, 2, (age * LETTERS_PER_S).to_u64(), 0xFFF0F8FF, 0xFFA0C8E0)
+}

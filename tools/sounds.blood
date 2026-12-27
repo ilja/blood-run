@@ -1,0 +1,18 @@
+/// Writes every take of every effect to `out/sfx/` as raw stereo 16-bit samples, 48000 a second.
+namespace bloodrun.sounds
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("out/sfx")?
+        let t = std.perf.now_ns()
+        for clip in 0..bloodrun.CLIPS {
+            for take in 0..bloodrun.TAKES {
+                let p = bloodrun.render_clip(clip, take)
+                let b = std.bytes.Bytes.new()
+                for x in p.samples { b.push_u16_le((x.to_i32() & 0xFFFF).to_u16()) }
+                std.sys.Fs.write("out/sfx/${100 + clip}_$take.s16", std.bytes.Bytes.into_vec(move b))?
+            }
+        }
+        std.sys.Stdio.write_out("rendered in ${(std.perf.now_ns() - t) / 1000000} ms\n")?
+    }
+}

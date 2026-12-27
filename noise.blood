@@ -1,0 +1,73 @@
+/// Random numbers and smooth noise. The same seed always gives the same game.
+namespace bloodrun
+
+@derive(Copy)
+pub struct Rng { state: u32 = 0x9E3779B9 }
+
+pub fn Rng.next(mut r: Rng) -> u32 {
+    let x = r.state
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    r.state = x
+    x
+}
+
+/// 0 up to 1.
+pub fn Rng.unit(mut r: Rng) -> f32 { (r.next() >> 8).to_f32() / 16777216.0 }
+
+/// `lo` up to `hi`.
+pub fn Rng.range(mut r: Rng, lo: f32, hi: f32) -> f32 { lo + (hi - lo) * r.unit() }
+
+/// -1 up to 1.
+pub fn Rng.signed(mut r: Rng) -> f32 { r.unit() * 2.0 - 1.0 }
+
+@overflow(wrap)
+pub fn hash2(x: i32, y: i32, seed: u32) -> u32 {
+    let h = x.to_u32() * 0x27D4EB2D + y.to_u32() * 0x165667B1 + seed * 0x9E3779B1
+    h = (h ^ (h >> 15)) * 0x85EBCA77
+    h = (h ^ (h >> 13)) * 0xC2B2AE3D
+    h ^ (h >> 16)
+}
+
+/// `hash2` as 0..1.
+pub fn hash_unit(x: i32, y: i32, seed: u32) -> f32 { (hash2(x, y, seed) >> 8).to_f32() / 16777216.0 }
+
+/// Smooth value noise, 0..1.
+pub fn smooth_noise(x: f32, y: f32, seed: u32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let ix = fx.to_i32()
+    let iy = fy.to_i32()
+    let u = x - fx
+    let v = y - fy
+    u = u * u * (3.0 - 2.0 * u)
+    v = v * v * (3.0 - 2.0 * v)
+    let a = hash_unit(ix, iy, seed)
+    let b = hash_unit(ix + 1, iy, seed)
+    let c = hash_unit(ix, iy + 1, seed)
+    let d = hash_unit(ix + 1, iy + 1, seed)
+    let top = a + (b - a) * u
+    let low = c + (d - c) * u
+    top + (low - top) * v
+}
+
+/// Layered noise, 0..1.
+pub fn cloud_noise(x: f32, y: f32, seed: u32, octaves: u32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let norm: f32 = 0.0
+    let f: f32 = 1.0
+    for i in 0..octaves {
+        sum += smooth_noise(x * f, y * f, seed + i * 17) * amp
+        norm += amp
+        amp *= 0.5
+        f *= 2.03
+    }
+    sum / norm
+}
+
+/// Thin lines, 1 on the crest: veins and cracks.
+pub fn crease_noise(x: f32, y: f32, seed: u32) -> f32 {
+    1.0 - std.f32.abs(cloud_noise(x, y, seed, 3) * 2.0 - 1.0)
+}

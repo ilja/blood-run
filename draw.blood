@@ -1,0 +1,874 @@
+/// Turns the game state into pixels. Enemy shots are drawn over every splash and every word, so they always
+/// read. Only the pause and game over screens go on top.
+namespace bloodrun
+
+priv const FOE_SHOT_COLOR: u32 = 0xFFB4FF30
+
+/// How far the picture is knocked aside right now.
+pub fn shake_offset(g: Game) -> (f32, f32) {
+    if !g.feel.shake { return (0.0, 0.0) }
+    let k = g.shake * g.shake * SHAKE_PX
+    ((smooth_noise(g.t * 27.0, 0.0, 5) * 2.0 - 1.0) * k, (smooth_noise(0.0, g.t * 27.0, 6) * 2.0 - 1.0) * k)
+}
+
+/// Draws one frame from scratch.
+pub fn draw_game(g: Game, art: Art, mut c: Canvas) {
+    let lights = LightMap.new()
+    gather_lights(g, mut lights)
+    draw_lit(g, art, lights, mut c)
+}
+
+/// Draws one frame with lights gathered beforehand, so that several bands can share them.
+pub fn draw_lit(g: Game, art: Art, lights: LightMap, mut c: Canvas) {
+    let (sx, sy) = shake_offset(g)
+    match g.mode {
+        .Title => {
+            draw_title(g, art, mut c)
+            if g.settings_open { draw_settings(g, mut c) }
+            return
+        }
+        .Briefing => {
+            draw_briefing(g, art, mut c)
+            return
+        }
+        .Victory => {
+            draw_ending(g, art, mut c)
+            return
+        }
+        _ => {}
+    }
+    g.terrain.draw(art, mut c, CityView {
+        time: g.t, depth: g.depth, rush: if g.mode is .Descent { std.f32.max(g.mode_t - LAP_S, 0.0) * 420.0 } else { 0.0 }
+        sign_light: if g.banner_t > 0.0 || g.drops.len() > 0 || g.mode is .Descent { 0.3 } else { 1.0 }, look_x: g.ship.x, look_y: g.ship.y
+    })
+    let frame = (g.t * 7.0).to_u64() % FRAMES
+
+    for f in g.foes { if f.kind >= WARDEN { draw_boss_ground(g, art, mut c, f, sx, sy) } }
+    if g.fallen is .Some(d) && !d.blown { draw_boss_ground(g, art, mut c, d.foe, sx, sy) }
+    draw_bomb_marks(g, mut c, sx, sy)
+    draw_plumes(g, art, mut c, sx, sy)
+    for f in g.foes {
+        if f.kind != TURRET && f.kind != ZOMBIE && f.kind < WARDEN { c.shadow(art.foes[f.kind.to_u64() * FRAMES + frame], f.x + sx + 11.0, f.y + sy + 19.0, 140) }
+    }
+    let alive = g.mode is .Playing || g.mode is .Descent
+    if alive { c.shadow(art.ship[frame], g.ship.x + sx + 11.0, g.ship.y + sy + 21.0, 140) }
+
+    for b in g.gibs {
+        let z = b.life / b.span
+        c.blit_pose(art.gibs[b.kind.to_u64()], b.x + sx, b.y + sy, Pose { angle: b.angle, sx: b.size * (0.75 + z * 0.55), sy: b.size * (0.75 + z * 0.55) })
+        if b.kind == GIB_EYE {
+            let size = b.size * (0.75 + z * 0.55)
+            let (ex, ey) = gib_eye_spot(b.x + sx, b.y + sy, b.angle, size)
+            let (lx, ly) = look_towards(ex, ey, g.ship.x, g.ship.y)
+            c.eyeball(ex, ey, 5.4 * size, lx, ly, 0xFF7A5A20, 0.0)
+        }
+    }
+    draw_bits(g, mut c, sx, sy, false)
+    // Low drops are under the ships; their shadows show how high they are
+    for d in g.blood { if d.r > 1.0 { c.disc(d.x + sx + d.z * 0.28, d.y + sy + d.z * 0.5, d.r * 0.8, 0xFF020104, 110) } }
+    for d in g.blood { if d.z < 30.0 { draw_drop(mut c, d, sx, sy) } }
+    for f in g.foes { draw_foe(g, art, mut c, f, frame, sx, sy) }
+    if g.fallen is .Some(d) && !d.blown {
+        // It shudders apart
+        let quake = 1.0 + d.t * 1.4
+        let f = d.foe
+        f.flash = if (d.t * 9.0).to_u32() % 3 == 0 { HIT_FLASH_S } else { 0.0 }
+        f.wait = 9.0
+        draw_foe(g, art, mut c, f, frame, sx + std.f32.sin(d.t * 71.0) * quake, sy + std.f32.cos(d.t * 57.0) * quake)
+    }
+    // Everything so far is lit; everything after this shines by itself
+    lights.shine_on(mut c)
+    // Your ship is spared: its own guns would bleach it, and what it has grown must always be plain to see
+    if alive { draw_ship(g, art, mut c, frame, sx, sy) }
+    if g.fallen is .Some(d) { draw_fallen_rays(d, mut c, sx, sy) }
+    draw_loose(g, art, mut c, sx, sy)
+    draw_bombs(g, art, mut c, sx, sy)
+    for r in g.rings {
+        let fade = 1.0 - r.r / r.reach
+        c.ring(r.x + sx, r.y + sy, r.r, 5.0 + fade * 7.0, r.color, fade * 1.2)
+    }
+    for o in g.orbs {
+        // Living blood. A dark rim cuts it out of the gore, and it carries a beating light that dead blood
+        // lacks. It is drop-shaped, because everything round and bright in this game is a shot
+        let beat = 0.5 + 0.5 * std.f32.sin(o.t * 9.0)
+        let x = o.x + sx
+        let y = o.y + sy
+        c.glow(x, y, 9.0 + beat * 2.0, 0xFFD02048, 0.7)
+        for pass in 0..2u32 {
+            let rim: f32 = if pass == 0 { 1.0 } else { 0.0 }
+            let color: u32 = if pass == 0 { 0xFF100208 } else { 0xFFF01440 }
+            c.disc(x, y + 1.0, 3.3 + rim, color, 256)
+            c.disc(x, y - 1.6, 2.2 + rim, color, 256)
+            c.disc(x, y - 3.8, 1.1 + rim, color, 256)
+            c.disc(x, y - 5.2, 0.5 + rim, color, 256)
+        }
+        c.disc(x - 1.0, y + 0.6, 0.9 + beat * 0.5, 0xFFFFE8A8, 256)
+    }
+    draw_organ_bonds(g, mut c, sx, sy)
+    for p in g.drops { draw_organ(g, art, mut c, p, sx, sy) }
+    draw_gaze(g, mut c, sx, sy)
+    draw_organ_fire(g, mut c, sx, sy)
+    for s in g.shots { draw_shot(g, mut c, s, sx, sy) }
+    draw_bits(g, mut c, sx, sy, true)
+    for d in g.blood { if d.z >= 30.0 { draw_drop(mut c, d, sx, sy) } }
+    draw_weather(g, mut c)
+    // The glass comes before enemy shots, so nothing on it can hide one
+    g.lens.draw(art, mut c, g.ship.x, g.ship.y)
+    draw_low_hud(g, art, mut c)
+    for p in g.drops { draw_organ_label(g, mut c, p, sx, sy) }
+    draw_hud(g, mut c)
+    draw_call(g, art, mut c)
+    if alive { draw_core(g, mut c, sx, sy) }
+    for b in g.foe_shots {
+        let r = b.r + 0.5 * std.f32.sin(b.t * 18.0)
+        c.glow(b.x + sx, b.y + sy, r * 2.9, 0xFF406010, 0.9)
+        c.disc(b.x + sx, b.y + sy, r + 1.2, 0xFF0A1402, 230)
+        c.disc(b.x + sx, b.y + sy, r, FOE_SHOT_COLOR, 256)
+        c.disc(b.x + sx, b.y + sy, r * 0.5, 0xFFFFFFFF, 256)
+    }
+    draw_menus(g, mut c)
+}
+
+/// Where the ball sits in the sprite of a torn-out eye, which hangs from its nerve, once turned and scaled.
+pub fn gib_eye_spot(x: f32, y: f32, angle: f32, size: f32) -> (f32, f32) {
+    let (sn, cs) = std.f32.sin_cos(angle)
+    (x - sn * size, y + cs * size)
+}
+
+/// A drop in the air. The higher it is, the nearer to you and the larger it looks.
+priv fn draw_drop(mut c: Canvas, d: Drop, ox: f32, oy: f32) {
+    let k = d.z / 210.0
+    let x = d.x + (d.x - 192.0) * k + ox
+    let y = d.y + (d.y - 144.0) * k + oy
+    c.blood_drop(x, y, d.vx + (d.x - 192.0) * d.vz * 0.005, d.vy + (d.y - 144.0) * d.vz * 0.005, d.r * (1.0 + d.z / 70.0))
+}
+
+/// Rain over the city, a red drizzle over the bleed, embers over hell.
+priv fn draw_weather(g: Game, mut c: Canvas) {
+    let city = world_near(g.depth, WORLD_CITY)
+    let bleed = world_near(g.depth, WORLD_BLEED)
+    if city > 0.0 { draw_rain(mut c, g.t, (city * 150.0).to_i32(), 0xFF7090C0, 0.16, 13) }
+    if bleed > 0.0 && g.feel.gore { draw_rain(mut c, g.t * 0.8, (bleed * 80.0).to_i32(), 0xFFC02030, 0.1, 9) }
+    let swamp = world_near(g.depth, WORLD_SWAMP)
+    let winter = world_near(g.depth, WORLD_WINTER)
+    if swamp > 0.0 {
+        // Lights over the water that want you to follow them
+        for i in 0..26i32 {
+            let n = i.to_f32()
+            let x = hash_unit(i, 1, 183) * 384.0 + std.f32.sin(g.t * 0.6 + n) * 26.0
+            let y = std.f32.rem_euclid(hash_unit(i, 2, 183) * 320.0 + g.t * 14.0, 320.0) - 16.0 + std.f32.cos(g.t * 0.9 + n * 2.0) * 12.0
+            let on = std.f32.max(std.f32.sin(g.t * 1.3 + n * 1.9), 0.0) * swamp
+            c.glow(x, y, 3.4, 0xFF3098B0, on)
+            c.glow(x, y, 1.2, 0xFFC0F0FF, on)
+        }
+    }
+    if winter > 0.0 {
+        // Snow, and the ash that falls with it
+        for i in 0..190i32 {
+            let near = hash_unit(i, 1, 184)
+            let x = std.f32.rem_euclid(hash_unit(i, 2, 184) * 420.0 + g.t * (22.0 + near * 46.0) + std.f32.sin(g.t * 1.2 + i.to_f32()) * 8.0, 420.0) - 18.0
+            let y = std.f32.rem_euclid(hash_unit(i, 3, 184) * 310.0 + g.t * (44.0 + near * 70.0), 310.0) - 10.0
+            c.disc(x, y, 0.5 + near * 0.9, if i % 5 == 0 { 0xFF282A32 } else { 0xFFA8BCCC }, weight(winter * (0.3 + near * 0.4)))
+        }
+    }
+    let foundry = world_near(g.depth, WORLD_FOUNDRY)
+    let hell = world_near(g.depth, WORLD_HELL)
+    if foundry + hell > 0.0 {
+        // Violet sparks over the foundry, embers over hell
+        let spark: u32 = if foundry > hell { 0xFFB050FF } else { 0xFFFF7820 }
+        for i in 0..70i32 {
+            let life = std.f32.fract(g.t * (0.16 + hash_unit(i, 1, 181) * 0.2) + hash_unit(i, 2, 181))
+            let x = hash_unit(i, 3, 181) * 384.0 + std.f32.sin(g.t * 1.4 + i.to_f32()) * 14.0
+            let y = 300.0 - life * 320.0
+            c.glow(x, y, 1.3 + (1.0 - life) * 1.2, spark, (1.0 - life) * 1.2 * std.f32.max(foundry, hell))
+        }
+    }
+}
+
+/// How much of `world` is in the air at `depth`, 0 to 1. It fades in and out where worlds meet.
+pub fn world_near(depth: f32, world: u32) -> f32 {
+    let w = world.to_f32()
+    let into = if world == 0 { 1.0 } else { std.f32.clamp((depth - w + 0.2) * 4.0, 0.0, 1.0) }
+    let out = if world + 1 == WORLDS { 1.0 } else { std.f32.clamp((w + 1.05 - depth) * 4.0, 0.0, 1.0) }
+    into * out
+}
+
+/// An organ in its case: dark fluid, bubbles, the organ turning, glass over it, and a price tag of light.
+priv fn draw_organ(g: Game, art: Art, mut c: Canvas, p: OrganDrop, ox: f32, oy: f32) {
+    let x = p.x + ox
+    let y = p.y + oy + std.f32.sin(p.t * 2.2) * 2.0
+    let beat = std.f32.max(std.f32.sin(p.t * 7.0), 0.0)
+    c.glow(x, y, 40.0 + beat * 5.0, scale_rgb(ORGAN_HUES[p.kind.to_u64()], 130), 0.8)
+    c.blit(art.canister, x, y, 0, 0)
+    c.fill_rect((x - 11.0).to_i32(), (y - 14.0).to_i32(), 22, 29, 0xFF5A0A18, 120)
+    c.blit_pose(art.organs[p.kind.to_u64()], x, y, Pose { angle: std.f32.sin(p.t * 1.6) * 0.2, sx: 0.78 + beat * 0.07, sy: 0.78 + beat * 0.07 })
+    if p.kind == ORGAN_EYE {
+        // It wants to be picked
+        let (lx, ly) = look_towards(x, y, g.ship.x, g.ship.y)
+        c.eyeball(x, y + 1.6, 6.9 + beat * 0.6, lx, ly, 0xFFC08018, 0.0)
+    }
+    for i in 0..7i32 {
+        let up = std.f32.fract(p.t * (0.4 + hash_unit(i, 1, 191) * 0.5) + hash_unit(i, 2, 191))
+        c.disc(x - 10.0 + hash_unit(i, 3, 191) * 20.0, y + 13.0 - up * 26.0, 0.8, 0xFFFFB0B8, 150)
+    }
+    // Reflections on the glass
+    for k in 0..26i32 {
+        c.blend((x * RES_F).to_i32() - 18, (y * RES_F).to_i32() - 26 + k * 2, 0xFFFFFFFF, 120)
+        c.blend((x * RES_F).to_i32() - 17, (y * RES_F).to_i32() - 26 + k * 2, 0xFFFFFFFF, 60)
+    }
+}
+
+priv const ORGAN_LABELS: [str; 5] = ["EYE", "RIBS", "MAW", "TENTACLES", "HEART"]
+/// What each organ does, in a word that fits under its case.
+priv const ORGAN_EFFECTS: [str; 5] = ["HOMING", "PIERCE", "BITE+BILE", "GRAB+ARC", "SHIELD+WAVE"]
+/// The same at level 2.
+priv const ORGAN_EFFECTS_MORE: [str; 5] = ["RAY", "BONE SAW", "3X BILE", "CHAIN ARC", "3X WAVE"]
+
+/// The vessel that joins a pair: a lump of blood beats back and forth, for only one of them can live.
+priv fn draw_organ_bonds(g: Game, mut c: Canvas, ox: f32, oy: f32) {
+    for i in 0..g.drops.len() {
+        for j in i + 1..g.drops.len() {
+            let a = g.drops[i]
+            let b = g.drops[j]
+            if a.pair != 0 && a.pair == b.pair {
+                let lump = 0.5 + 0.5 * std.f32.sin(a.t * 4.0)
+                for pass in 0..2u32 {
+                    for k in 0..25u32 {
+                        let q = k.to_f32() / 24.0
+                        let near = std.f32.max(1.0 - std.f32.abs(q - lump) * 5.0, 0.0)
+                        let x = a.x + (b.x - a.x) * q + ox
+                        let y = a.y + (b.y - a.y) * q + std.f32.sin(q * 3.1416) * 9.0 + oy
+                        c.disc(x, y, 1.7 + near * 2.2 + (if pass == 0 { 1.0 } else { 0.0 }), if pass == 0 { 0xFF14020A } else { mix_rgb(0xFF9A1838, 0xFFFF5878, weight(near)) }, 256)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Name, effect and the level you would have. The nearer of two lights up, because it is the one you will take.
+priv fn draw_organ_label(g: Game, mut c: Canvas, p: OrganDrop, ox: f32, oy: f32) {
+    let mine = std.f32.hypot(p.x - g.ship.x, p.y - g.ship.y)
+    let near = mine < 80.0
+    for o in g.drops {
+        if o.pair == p.pair && std.f32.hypot(o.x - g.ship.x, o.y - g.ship.y) < mine { near = false }
+    }
+    let name = ORGAN_LABELS[p.kind.to_u64()]
+    let effect = if organ_level(g.organs, p.kind) > 0 { ORGAN_EFFECTS_MORE[p.kind.to_u64()] } else { ORGAN_EFFECTS[p.kind.to_u64()] }
+    let w = std.num.max(text_width(name, 2), text_width(effect, 2))
+    let cx = std.num.clamp(((p.x + ox) * RES_F).to_i32(), w / 2 + 6, c.w - w / 2 - 7)
+    let ly = ((p.y + oy) * RES_F).to_i32() + 60
+    for yy in -4..46i32 {
+        for xx in - w / 2 - 5..w / 2 + 6 {
+            let edge = yy == -4 || yy == 45 || xx == - w / 2 - 5 || xx == w / 2 + 5
+            c.blend(cx + xx, ly + yy, if edge && near { 0xFFFFE0A0 } else { 0xFF0A0612 }, if edge { 230 } else { 185 })
+        }
+    }
+    c.text_px(name, cx - text_width(name, 2) / 2, ly, 2, 0xFFFFFFFF, if near { 0xFFFFE0A0 } else { 0xFF30E0F0 }, 256)
+    c.text_px(effect, cx - text_width(effect, 2) / 2, ly + 18, 2, 0xFFFFFFFF, ORGAN_HUES[p.kind.to_u64()], 256)
+    draw_pips(mut c, cx, ly + 36, std.num.min(organ_level(g.organs, p.kind) + 1, 2))
+}
+
+/// The only part of the ship a shot can hurt. It sits still through recoil and blinking, above all gore,
+/// in cyan: shots are green and blood is red.
+priv fn draw_core(g: Game, mut c: Canvas, ox: f32, oy: f32) {
+    let x = g.ship.x + ox
+    let y = g.ship.y + oy
+    let closest = CORE_ALERT_PX
+    for b in g.foe_shots { closest = std.f32.min(closest, std.f32.hypot(b.x - g.ship.x, b.y - g.ship.y)) }
+    let alert = if g.ship.precise { 1.0 } else { 1.0 - closest / CORE_ALERT_PX }
+    // A second ring shows that precise flight is on
+    if g.ship.precise { c.ring(x, y, 11.0, 1.2, 0xFF30F0FF, 0.7) }
+    let k = weight(0.4 + std.f32.min(alert * 1.6, 0.6))
+    c.disc(x, y, HURT_RADIUS_PX + 0.5, 0xFF100206, k)
+    c.disc(x, y, HURT_RADIUS_PX - 0.3, 0xFF30F0FF, k)
+    c.disc(x, y, HURT_RADIUS_PX - 1.5, 0xFF041018, k)
+    c.disc(x, y, 1.5, 0xFFFFFFFF, weight(0.65 + alert * 0.35))
+}
+
+priv fn draw_shot(g: Game, mut c: Canvas, s: Shot, ox: f32, oy: f32) {
+    let x = s.x + ox
+    let y = s.y + oy
+    match s.kind {
+        0 => {
+            let n = g.organs.count()
+            let px = (x * RES_F).to_i32()
+            let py = (y * RES_F).to_i32()
+            if n >= HELLFIRE_AT {
+                // Hellfire: a white seed in a ragged flame
+                let lick = hash_unit((s.t * 40.0).to_i32(), px & 7, 9)
+                c.glow(x, y + 3.0, 8.0, 0xFFE04010, 1.0)
+                c.disc(x, y + 5.0 + lick * 3.0, 1.2, 0xFFC02808, 220)
+                c.disc(x, y + 2.6, 1.9, 0xFFFF7818, 256)
+                c.disc(x, y, 2.2, 0xFFFFC850, 256)
+                c.disc(x, y - 0.6, 1.2, 0xFFFFFFE8, 256)
+            } else if n >= LANCES_AT {
+                // Lances of blood: long, dark-edged, with a bright vein
+                c.glow(x, y, 6.5, 0xFFC01028, 1.0)
+                for k in 0..30i32 {
+                    let wide: i32 = if k < 4 { 1 } else if k < 18 { 3 } else { 2 }
+                    for w in - wide..wide { c.blend(px + w, py - 14 + k, if w == - wide || w == wide - 1 { 0xFF6A0414 } else { 0xFFFF3848 }, 256 - (k * 6).to_u32()) }
+                    if k > 3 && k < 16 { c.blend(px - 1, py - 14 + k, 0xFFFFE8C0, 230) }
+                }
+            } else {
+                // Plasma, or beads of violet that wind round each other
+                let outer: u32 = if s.weave != 0.0 { 0xFF9030D0 } else { 0xFF1860D0 }
+                let inner: u32 = if s.weave != 0.0 { 0xFFFFD0FF } else { 0xFFE0F8FF }
+                c.glow(x, y, 6.5, outer, 1.0)
+                if s.weave != 0.0 {
+                    for k in 0..4u32 {
+                        let back = s.t - k.to_f32() * 0.014
+                        let q = s.weave * 8.1 * (std.f32.sin(back * 21.0) - std.f32.sin(s.t * 21.0))
+                        c.disc(x + q, y + k.to_f32() * 4.2, 1.9 - k.to_f32() * 0.36, if k == 0 { inner } else { 0xFFC060FF }, 256 - k * 40)
+                    }
+                } else {
+                    for k in 0..20i32 {
+                        let wide: i32 = if k >= 3 && k < 12 { 2 } else { 1 }
+                        for w in - wide..wide { c.blend(px + w, py - 11 + k, inner, 256 - (k * 11).to_u32()) }
+                    }
+                }
+            }
+        }
+        3 => {
+            draw_saw(mut c, x, y, s.t * 26.0, 1.0)
+        }
+        4 => {
+            // Bile: a fat amber gob that wobbles, never green
+            let fat = std.f32.sin(s.t * 30.0) * 0.6
+            c.glow(x, y, 9.0, 0xFF905010, 0.9)
+            c.disc(x, y, 4.4 + fat * 0.4, 0xFF4A2404, 256)
+            c.disc(x, y - 0.4, 3.6 + fat * 0.4, 0xFFD08818, 256)
+            c.disc(x + 1.0, y + 1.2, 1.2, 0xFF8A5008, 256)
+            c.disc(x - 1.2, y - 1.6, 1.1, 0xFFFFF0B0, 256)
+            c.disc(x - s.vx * 0.02, y - s.vy * 0.02, 1.8, 0xFFB07010, 220)
+        }
+        5 => {
+            // A crescent, thick in the middle, horns trailing
+            let to = std.f32.atan2(s.vy, s.vx)
+            let fade = weight(std.f32.min(s.life * 2.5, 1.0))
+            for i in 0..23i32 {
+                let q = (i - 11).to_f32() / 11.0
+                let a = to + q * 1.15
+                let r = 1.0 + (1.0 - q * q) * 2.2
+                let bx = x + std.f32.cos(a) * 13.0 - std.f32.cos(to) * 11.0
+                let by = y + std.f32.sin(a) * 13.0 - std.f32.sin(to) * 11.0
+                c.disc(bx, by, r + 0.9, 0xFF3A020A, fade)
+                c.disc(bx, by, r, 0xFFD01428, fade)
+                if i > 3 && i < 19 { c.disc(bx + std.f32.cos(a) * r * 0.5, by + std.f32.sin(a) * r * 0.5, 0.8, 0xFFFFB0A0, fade) }
+            }
+        }
+        1 => {
+            let len = std.f32.max(std.f32.hypot(s.vx, s.vy), 1.0)
+            for k in 0..8u32 {
+                let q = k.to_f32() - 4.0
+                c.disc(x + s.vx / len * q, y + s.vy / len * q, if k < 3 { 1.5 } else { 1.0 }, 0xFFFFF2D0, 256)
+            }
+        }
+        _ => {
+            c.glow(x, y, 9.0, 0xFF902020, 0.9)
+            c.eyeball(x, y, 3.6, s.vx / 330.0, s.vy / 330.0, 0xFF3080D0, 0.0)
+        }
+    }
+}
+
+/// What the eye and the nerves do at a distance: a ray of cold light, and lightning.
+priv fn draw_organ_fire(g: Game, mut c: Canvas, ox: f32, oy: f32) {
+    let s = g.ship
+    if s.ray_t > 0.0 && g.mode is .Playing {
+        let x0 = s.x + ox
+        let y0 = s.y - 7.0 * BODY + oy
+        let dx = s.ray_x + ox - x0
+        let dy = s.ray_y + oy - y0
+        let n = (std.f32.hypot(dx, dy) * 1.1).to_u32() + 1
+        let thick = 1.0 + 1.3 * std.f32.sin(std.f32.min(s.ray_t / RAY_S, 1.0) * 3.1416)
+        for pass in 0..3u32 {
+            for i in 0..n {
+                let q = i.to_f32() / n.to_f32()
+                let x = x0 + dx * q
+                let y = y0 + dy * q
+                match pass {
+                    0 => if i % 4 == 0 { c.glow(x, y, thick * 5.0, 0xFF1878D0, 0.6) }
+                    1 => c.disc(x, y, thick + 0.4, 0xFF50B8FF, 230)
+                    _ => c.disc(x, y, thick * 0.5, 0xFFFFFFFF, 256)
+                }
+            }
+        }
+        c.glow(x0 + dx, y0 + dy, 15.0, 0xFF60C0FF, 1.0)
+    }
+    for a in g.arcs {
+        let k = std.f32.clamp(a.life / 0.16, 0.0, 1.0)
+        let dx = a.x1 - a.x0
+        let dy = a.y1 - a.y0
+        let len = std.f32.max(std.f32.hypot(dx, dy), 1.0)
+        let px = a.x0
+        let py = a.y0
+        let steps = (len / 9.0).to_u32() + 2
+        for i in 1..steps + 1 {
+            let q = i.to_f32() / steps.to_f32()
+            let kink = if i == steps { 0.0 } else { (hash_unit(i.to_i32(), (g.t * 24.0).to_i32(), (a.x1.to_i32() & 0xFF).to_u32()) - 0.5) * 17.0 }
+            let x = a.x0 + dx * q - dy / len * kink
+            let y = a.y0 + dy * q + dx / len * kink
+            for z in 0..7u32 {
+                let w = z.to_f32() / 7.0
+                let lx = px + (x - px) * w + ox
+                let ly = py + (y - py) * w + oy
+                if z % 3 == 0 { c.glow(lx, ly, 6.0, 0xFF9030E0, k * 0.8) }
+                c.disc(lx, ly, 0.9 + k * 0.5, 0xFFF0C8FF, weight(k))
+            }
+            px = x
+            py = y
+        }
+    }
+}
+
+priv fn draw_bits(g: Game, mut c: Canvas, ox: f32, oy: f32, hot: bool) {
+    for b in g.bits {
+        let z = b.life / b.span
+        let x = b.x + ox
+        let y = b.y + oy
+        let is_hot = b.kind == BIT_SPARK || b.kind == BIT_FIRE
+        if is_hot != hot { continue }
+        match b.kind {
+            1 => {
+                for k in 0..7u32 {
+                    let q = k.to_f32() * 0.0035
+                    c.add(((x - b.vx * q) * RES_F).to_i32(), ((y - b.vy * q) * RES_F).to_i32(), scale_rgb(b.color, weight(z * (1.0 - k.to_f32() * 0.13))))
+                }
+            }
+            2 => {
+                // White, then yellow, then red as it cools
+                let heat: u32 = if z > 0.75 { 0xFFFFF0C0 } else { mix_rgb(0xFF701004, b.color, weight(z * 1.3)) }
+                c.glow(x, y, b.size * (0.5 + z * 0.8), heat, std.f32.min(z * 2.0, 1.0))
+            }
+            3 => c.disc(x, y, b.size * (1.7 - z), b.color, weight(z * 0.35))
+            _ => c.disc(x, y, b.size * (1.5 - z * 0.7), b.color, weight(z * 0.42))
+        }
+    }
+}
+
+priv fn draw_foe(g: Game, art: Art, mut c: Canvas, f: Foe, frame: u64, ox: f32, oy: f32) {
+    let x = f.x + ox
+    let y = f.y + oy
+    let shown = frame
+    if f.kind >= WARDEN {
+        let rage = f.phase >= 1000
+        shown = match f.kind {
+            20 => if (f.t * 0.42).to_u32() % 4 < 2 { 2 + frame % 2 } else { frame % 2 }
+            21 => (if rage && (f.t * 0.42).to_u32() % 4 != 3 { 2 } else { 0 }) + frame % 2
+            _ => (if rage { 2 } else { 0 }) + frame % 2
+        }
+    }
+    if f.kind == SPIDER { draw_spider_legs(mut c, f, x, y) }
+    let s: view Sprite = art.foes[f.kind.to_u64() * FRAMES + shown]
+    let tint: u32 = if g.feel.flash { weight(f.flash / HIT_FLASH_S * (if f.kind >= WARDEN { 0.13 } else { 0.8 })) } else { 0 }
+    // The way a sprite is turned, so its eyes can be found
+    let turned: f32 = 0.0
+    match f.kind {
+        0 | 4 | 9 => {
+            // They turn to where they are going
+            turned = if f.vy > 20.0 { std.f32.atan2(- f.vx, f.vy) * 0.7 } else { std.f32.sin(f.t * 30.0) * 0.12 }
+            c.blit_pose(s, x, y, Pose { angle: turned, tint: 0xFFFFFFFF, k: tint })
+        }
+        6 => c.blit_pose(s, x, y, Pose { angle: std.f32.atan2(- f.vx, 120.0), sx: 1.15, sy: 1.0, tint: 0xFFFFFFFF, k: tint })
+        7 => {
+            // It swells as it takes damage
+            let swell = 1.0 + (1.0 - f.life / f.life_max) * 0.35
+            c.blit_pose(s, x, y, Pose { sx: swell, sy: swell, tint: 0xFFFFFFFF, k: tint })
+        }
+        15 => c.blit_pose(s, x, y, Pose { angle: std.f32.clamp(- f.vx * 0.003, -0.5, 0.5), tint: 0xFFFFFFFF, k: tint })
+        17 => {
+            // Every drop it has eaten shows
+            let fat = 1.0 + f.phase.to_f32() * 0.05
+            turned = std.f32.atan2(- f.vx, std.f32.max(f.vy, 14.0)) * 0.6
+            c.blit_pose(s, x, y, Pose { angle: turned, sx: fat, sy: fat, tint: if tint > 0 { 0xFFFFFFFF } else { 0xFFC01020 }, k: if tint > 0 { tint } else { std.num.min(f.phase * 9, 90) } })
+        }
+        18 => {
+            turned = if f.phase >= 100 { 3.1416 } else if f.phase == 1 { std.f32.atan2(- f.vx, f.vy) } else { std.f32.clamp(- f.vx * 0.003, -0.6, 0.6) }
+            c.blit_pose(s, x, y, Pose { angle: turned, tint: 0xFFFFFFFF, k: tint })
+        }
+        _ => if f.kind >= WARDEN { draw_boss_body(g, art, mut c, f, s, x, y, tint) } else { c.blit_smooth(s, x, y, Grade { tint: 0xFFFFFFFF, k: tint }) }
+    }
+    let dx = g.ship.x - f.x
+    let dy = g.ship.y - f.y
+    let d = std.f32.max(std.f32.hypot(dx, dy), 1.0)
+    let lx = dx / d
+    let ly = dy / d
+    let blink: f32 = if std.f32.fract(f.t * 0.31 + f.seed) > 0.95 { 1.0 } else { 0.0 }
+    draw_pupils(mut c, f.kind, x, y, turned, lx, ly)
+    match f.kind {
+        0 | 1 => {
+            let on = (g.t * 6.0 + f.seed * 6.0).to_u32() % 2 == 0
+            c.glow(x, y - foe_radius(f.kind) * 0.7, 6.0 * BODY, if on { 0xFFFF2030 } else { 0xFF3060FF }, 0.9)
+        }
+        5 => c.eyeball(x, y, 13.0 * BODY, lx, ly, 0xFFC0A010, if f.flash > 0.0 { 0.5 } else { blink })
+        13 => if f.phase == 1 && g.mode is .Playing { draw_aim_line(g, mut c, f, x, y) }
+        14 => {
+            let cycle = std.f32.rem_euclid(f.t, 5.2)
+            // It is about to drop: its landing place burns
+            if f.t > 1.8 && cycle > 3.2 && cycle < 4.4 {
+                let k = std.f32.min((cycle - 3.2) / 0.7, 1.0)
+                c.ring(x, 214.0 + oy, 34.0 - k * 6.0, 2.4, 0xFFFF40C0, k)
+                c.glow(x, y - 22.0 * BODY, 18.0 + k * 10.0, 0xFFFF8030, k)
+            }
+        }
+        19 => {
+            // Police lights
+            let on = (g.t * 5.0).to_u32() % 2 == 0
+            c.glow(x - 14.0 * BODY, y - 40.0 * BODY, if on { 26.0 } else { 6.0 }, 0xFFFF1828, 1.0)
+            c.glow(x + 14.0 * BODY, y - 40.0 * BODY, if on { 6.0 } else { 26.0 }, 0xFF2050FF, 1.0)
+            if f.phase >= 1000 { c.eyeball(x, y + 3.0 * BODY, 17.0 * BODY, lx, ly, 0xFFD03010, blink) }
+        }
+        20 => {
+            c.eyeball(x - 54.0 * BODY, y - 28.0 * BODY, 9.0 * BODY, lx, ly, 0xFF80A020, blink)
+            c.eyeball(x + 54.0 * BODY, y - 28.0 * BODY, 9.0 * BODY, lx, ly, 0xFF80A020, blink)
+            c.eyeball(x - 20.0 * BODY, y - 38.0 * BODY, 6.0 * BODY, lx, ly, 0xFF80A020, 0.0)
+            c.eyeball(x + 14.0 * BODY, y - 41.0 * BODY, 5.0 * BODY, lx, ly, 0xFF80A020, blink)
+        }
+        15 => c.glow(x, y + 17.0, 8.0, 0xFFFF8020, 0.7 + 0.3 * std.f32.sin(f.t * 16.0))
+        16 => if f.phase % 3 != 0 || f.wait < 0.5 { c.glow(x, y, 16.0, 0xFFFFA030, 0.9) }
+        18 => if f.phase >= 100 {
+            // Full, and leaking
+            c.disc(x, y - 13.0, 6.6, 0xFF7A0814, 256)
+            c.disc(x - 1.6, y - 15.0, 2.2, 0xFFE05060, 256)
+        }
+        21 => {
+            for side in 0..2u32 {
+                let ex = x + (if side == 0 { -7.8 } else { 7.8 })
+                c.glow(ex, y - 23.4, 9.0, 0xFF30A0A0, 1.0)
+                c.eyeball(ex, y - 23.4, 4.4, lx, ly, 0xFF206068, 0.0)
+            }
+        }
+        23 => {
+            for side in 0..2u32 {
+                let ex = x + (if side == 0 { -7.8 } else { 7.8 }) + lx * 1.6
+                c.glow(ex, y - 18.7 + ly * 1.4, 10.0, 0xFF2080E0, 1.0)
+                c.disc(ex, y - 18.7 + ly * 1.4, 2.0, 0xFFE0FAFF, 256)
+            }
+        }
+        22 => c.burning_eye(x, y - 30.0 * BODY, 15.0 * BODY, lx, ly, g.t)
+        24 => {
+            let burn = 0.8 + 0.2 * std.f32.sin(g.t * 9.0)
+            for side in 0..2u32 {
+                let ex = x + (if side == 0 { -20.0 } else { 20.0 }) * BODY + lx * 4.0
+                c.glow(ex, y - 6.0 * BODY + ly * 3.0, 15.0 * BODY, 0xFFE05010, burn)
+                c.disc(ex, y - 6.0 * BODY + ly * 3.0, 2.6, 0xFFFFF8C0, 256)
+            }
+        }
+        _ => {}
+    }
+    // The telegraph: a light gathers for the last 0.4 s before an attack
+    if f.wait > 0.0 && f.wait < 0.4 && f.y > 0.0 && (f.kind == GUNSHIP || f.kind == TURRET || f.kind == CARRIER || f.kind == COCOON || f.kind == FLOATER || f.kind == IMP || f.kind == BARON || f.kind == SKULL || f.kind == WARLORD) {
+        let k = 1.0 - f.wait / 0.4
+        c.glow(x, y + foe_radius(f.kind) * 0.5, 4.0 + k * 13.0, 0xFF90D030, k)
+    }
+}
+
+/// What a boss does to the ground: the shadow of its hull, soft and long. Its limbs cast their own.
+priv fn draw_boss_ground(g: Game, art: Art, mut c: Canvas, f: Foe, ox: f32, oy: f32) {
+    let s: view Sprite = art.foes[f.kind.to_u64() * FRAMES]
+    let high: f32 = if boss_plan(f.kind).legs == 0 { 44.0 } else { 22.0 }
+    // Several thin shadows make one soft edge
+    for i in 0..5u32 {
+        let q = i.to_f32() * 1.7 - 3.4
+        c.shadow(s, f.x + ox + high * 0.7 + q, f.y + oy + high + q * 0.6, 226)
+    }
+    if f.kind == WARDEN || f.kind == RED_KING {
+        // Its engines beat on the street
+        for i in 0..4u32 {
+            let k = std.f32.fract(g.t * 1.4 + i.to_f32() * 0.25)
+            for side in 0..2u32 { c.ring(f.x + ox + (if side == 0 { -34.0 } else { 94.0 }), f.y + oy + 40.0, 6.0 + k * 34.0, 1.6, if f.kind == WARDEN { 0xFF8098B8 } else { 0xFFB05020 }, (1.0 - k) * 0.3) }
+        }
+    }
+}
+
+/// A boss from the ground up: legs and engines, a hull with some depth to it, haze across the hull, then its
+/// arms. All of it stands in the light of its world.
+priv fn draw_boss_body(g: Game, art: Art, mut c: Canvas, f: Foe, s: Sprite, x: f32, y: f32, tint: u32) {
+    let light = WORLD_LIGHT[(f.kind - WARDEN).to_u64()]
+    let ox = x - f.x
+    let oy = y - f.y
+    let grade = Grade { light, tint: 0xFFFFFFFF, k: tint }
+    draw_rig_under(g, art, mut c, f, ox, oy, grade)
+    let (bx, by) = boss_foot(x, y)
+    for i in 0..5u32 {
+        let k = 0.5 + i.to_f32() * 0.1
+        c.blit_flank(s, bx + (x - bx) * k, by + (y - by) * k + (5.0 - i.to_f32()) * 0.9, scale_rgb(light, 46 + i * 15) | 0xFF000000)
+    }
+    c.blit_smooth(s, x, y, grade)
+    if boss_plan(f.kind).legs > 0 { g.terrain.mist_over(mut c, s, x, y, g.t, g.depth) }
+    draw_rig_over(g, art, mut c, f, ox, oy, grade)
+}
+
+/// The bright points in the small eyes and visors of foes, each slid towards you. The numbers are where
+/// art.blood puts those eyes, measured from the middle of the sprite.
+priv fn draw_pupils(mut c: Canvas, kind: u32, x: f32, y: f32, turned: f32, lx: f32, ly: f32) {
+    let (sn, cs) = std.f32.sin_cos(turned)
+    // Half the distance between the eyes, their height, how far the point can move, its size and colour
+    let (apart, down, play, r, color): (f32, f32, f32, f32, u32) = match kind {
+        4 => (2.4, 8.0, 0.7, 0.6, 0xFF1A0408)
+        6 => (4.0, 3.0, 0.5, 0.5, 0xFF1A0408)
+        8 => (2.4, 6.0, 0.8, 0.6, 0xFFFFFFE0)
+        9 => (5.0, -2.0, 1.6, 0.9, 0xFFFFFFF0)
+        10 => (4.0, -14.0, 1.0, 0.8, 0xFFFFFFE0)
+        // The walker has one visor, and a point of light that runs along it
+        12 => (0.0, 8.0, 4.6, 1.3, 0xFFFFFFFF)
+        13 => (4.4, 10.0, 0.9, 0.8, 0xFFFFFFFF)
+        14 => (4.6, -11.0, 1.7, 0.9, 0xFFFFFFFF)
+        // The rider's goggles, and the one good eye of the drowned
+        15 => (2.2, -8.6, 0.6, 0.7, 0xFFFFFFE0)
+        17 => (2.8, 1.6, 0.9, 0.7, 0xFF1A0408)
+        18 => (3.2, 6.0, 1.0, 0.8, 0xFFFFFFFF)
+        _ => return
+    }
+    let down = down * BODY
+    let play = play * BODY
+    for side in 0..2u32 {
+        let ex = (if side == 0 { - apart } else { apart }) * BODY
+        let drop = if kind == STALKER { 0.0 } else { ly * play }
+        c.disc(x + ex * cs - down * sn + lx * play, y + ex * sn + down * cs + drop, r, color, 256)
+    }
+}
+
+/// A steel strut with a joint at its end.
+priv fn draw_strut(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) {
+    let n = (std.f32.hypot(x1 - x0, y1 - y0) * 1.2).to_i32() + 1
+    for pass in 0..3u32 {
+        for i in 0..n + 1 {
+            let q = i.to_f32() / n.to_f32()
+            let x = x0 + (x1 - x0) * q
+            let y = y0 + (y1 - y0) * q
+            match pass {
+                0 => c.disc(x, y, r + 0.8, 0xFF08070C, 256)
+                1 => c.disc(x, y, r, 0xFF3E3C4C, 256)
+                _ => c.disc(x - r * 0.35, y - r * 0.4, r * 0.35, 0xFFA8A6BC, 256)
+            }
+        }
+    }
+    c.disc(x1, y1, r + 0.9, 0xFF14121A, 256)
+    c.disc(x1, y1, r * 0.8, 0xFFFF40B0, 256)
+}
+
+/// Six legs that take turns: three stand while three swing, in time with how fast it moves.
+priv fn draw_spider_legs(mut c: Canvas, f: Foe, x: f32, y: f32) {
+    let hurry = std.f32.clamp(std.f32.abs(f.vx) / 90.0 + std.f32.abs(f.vy) / 70.0, 0.0, 1.0)
+    for i in 0..6i32 {
+        let side: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let row = (i / 2 - 1).to_f32()
+        let turn = f.t * 13.0 + (if (i / 2 + i) % 2 == 0 { 0.0 } else { 3.1416 })
+        let swing = std.f32.sin(turn) * 6.0 * hurry
+        let lift = std.f32.max(std.f32.cos(turn), 0.0) * 3.0 * hurry
+        let hx = x + side * 9.0 * BODY
+        let hy = y + (row * 7.0 - 2.0) * BODY
+        let kx = x + side * (22.0 + lift) * BODY
+        let ky = hy + (row * 5.0 - 6.0 + swing * 0.5) * BODY
+        draw_strut(mut c, hx, hy, kx, ky, 1.6)
+        draw_strut(mut c, kx, ky, x + (side * (30.0 - row * row * 2.0) + (if f.vx > 0.0 { swing } else { - swing }) * 0.5) * BODY, hy + (row * 11.0 + 7.0 + swing) * BODY, 1.0)
+    }
+}
+
+/// The line a spider tank has locked. It fills towards you; when it is full, get off it.
+priv fn draw_aim_line(g: Game, mut c: Canvas, f: Foe, x: f32, y: f32) {
+    let k = std.f32.clamp((std.f32.rem_euclid(f.t, 3.0) - 1.7) / SPIDER_AIM_S, 0.0, 1.0)
+    let (dy, dx) = std.f32.sin_cos(f.line)
+    for i in 0..52u32 {
+        let q = i.to_f32() * 7.0
+        let full = q / 364.0 < k
+        c.disc(x + dx * (8.0 + q), y + 20.0 * BODY + dy * q, if full { 1.1 } else { 0.7 }, if full { 0xFFFF50A0 } else { 0xFF8A2850 }, if full { 230 } else { 130 })
+    }
+}
+
+/// The beam of the Gaze, its edge, and how close it is to being sure of you.
+priv fn draw_gaze(g: Game, mut c: Canvas, ox: f32, oy: f32) {
+    if !gaze_is_open(g) { return }
+    let e = g.gaze
+    let x = e.x + ox
+    let y = e.y + oy
+    let from_x = 192.0 + (e.x - 192.0) * 0.3
+    for yy in c.top..std.num.min(c.low, (y * RES_F).to_i32()) {
+        let q = std.f32.clamp((yy.to_f32() / RES_F + 90.0) / (y + 90.0), 0.0, 1.0)
+        let mid = (from_x + (x - from_x) * q) * RES_F
+        let half = (5.0 + (GAZE_R_PX - 5.0) * q) * RES_F
+        for xx in (mid - half).to_i32()..(mid + half).to_i32() { c.add(xx, yy, 0x00160A1C) }
+    }
+    c.ring(x, y, GAZE_R_PX, 1.6, 0xFFE070FF, 0.9)
+    // Ticks light up round the rim as it makes up its mind
+    let seen = (e.seen / GAZE_LIMIT_S * 16.0).to_u32()
+    for i in 0..16u32 {
+        let a = i.to_f32() * 0.3927 - 1.5708
+        if i < seen { c.disc(x + std.f32.cos(a) * (GAZE_R_PX + 4.0), y + std.f32.sin(a) * (GAZE_R_PX + 4.0), 1.5, 0xFFFF3060, 256) }
+    }
+}
+
+/// A tapering limb from (x0, y0) by way of (cx, cy) to (x1, y1).
+priv fn draw_limb(mut c: Canvas, x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, thick: f32, base: u32) {
+    for pass in 0..2u32 {
+        for i in 0..22u32 {
+            let t = i.to_f32() / 21.0
+            let u = 1.0 - t
+            let x = x0 * u * u + cx * 2.0 * u * t + x1 * t * t
+            let y = y0 * u * u + cy * 2.0 * u * t + y1 * t * t
+            let r = thick * (1.0 - t * 0.72)
+            if pass == 0 {
+                c.disc(x, y, r + 1.0, 0xFF14040A, 256)
+            } else {
+                c.disc(x, y, r, scale_rgb(base, if i % 3 == 0 { 170 } else { 230 }), 256)
+                c.disc(x - r * 0.3, y - r * 0.3, r * 0.45, add_rgb(base, 0x00303028), 256)
+            }
+        }
+    }
+}
+
+pub fn draw_ship(g: Game, art: Art, mut c: Canvas, frame: u64, ox: f32, oy: f32) {
+    let s = g.ship
+    // Blink while mercy lasts
+    if s.mercy > 0.0 && (g.t * 22.0).to_u32() % 2 == 1 && !(g.mode is .Descent) { return }
+    let x = s.x + ox
+    let y = s.y + oy + s.recoil
+    let bank = std.f32.abs(s.vx) / SHIP_SPEED_PX_S
+    // A pool of light lifts a dark ship off a dark city
+    c.glow(x, y + 2.0 * BODY, 40.0 * BODY, 0xFF304868, 0.8)
+    for i in 0..g.organs.tentacle.to_u64() * 2 {
+        let k = g.tentacles[i]
+        let side: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let ax = x + side * 4.0
+        let sway = std.f32.sin(g.t * 5.0 + i.to_f32() * 2.1) * 7.0
+        draw_limb(mut c, ax, y + 16.0 * BODY, ax + side * 26.0 + sway, y + 30.0 - (i / 2).to_f32() * 16.0, k.tip_x + ox, k.tip_y + oy, 4.6, if k.lash > 0.0 { 0xFFC050B0 } else { 0xFF8E3C70 })
+        let ready = std.f32.clamp(1.0 - s.arc_wait / ARC_PERIOD_S, 0.0, 1.0)
+        c.glow(k.tip_x + ox, k.tip_y + oy, 5.0 + ready * 5.0, ORGAN_HUES[3], 0.25 + ready * 0.4)
+        c.disc(k.tip_x + ox, k.tip_y + oy, 1.0 + ready * 0.5, 0xFFD090FF, 256)
+    }
+    let thrust = 5.0 + game_flicker(g) * 3.4 - s.vy * 0.018
+    let flame: u32 = if g.organs.count() >= 5 { 0xFFE03018 } else { 0xFF3078FF }
+    for side in 0..2u32 {
+        let ex = x + (if side == 0 { -4.4 } else { 4.4 })
+        c.glow(ex, y + 23.0 * BODY, thrust, flame, 1.1)
+        // Shock diamonds in the exhaust
+        for k in 0..4u32 { c.glow(ex, y + 24.0 * BODY + k.to_f32() * (2.6 + thrust * 0.22), 2.6 - k.to_f32() * 0.45, 0xFFD0F0FF, 1.0 - k.to_f32() * 0.2) }
+    }
+    if s.muzzle > 0.0 {
+        // Behind the ship, out at the barrels
+        let hot: u32 = if g.organs.count() >= LANCES_AT { 0xFFFF4030 } else if g.organs.count() >= HELIX_AT { 0xFFB060FF } else { 0xFF60B0FF }
+        for side in 0..2u32 { c.glow(x + (if side == 0 { -17.0 } else { 17.0 }) * BODY, y - 13.0 * BODY, 6.5, hot, 1.0) }
+    }
+    let hurt: u32 = if g.feel.flash { weight(s.hurt * 0.8) } else { 0 }
+    c.blit_pose(art.ship[if s.chew > 0.0 { (g.t * 24.0).to_u64() % FRAMES } else { frame }], x, y, Pose {
+        angle: s.vx / SHIP_SPEED_PX_S * 0.09, sx: (1.0 - bank * 0.17) * (1.0 + s.stretch * 0.5), sy: 1.0 + s.stretch * 0.35, tint: 0xFFFF3030, k: hurt
+    })
+    draw_tank(mut c, x, y + 8.5 * BODY, BODY, 0.12 + s.blood / BLOOD_MAX * 0.88, g.t)
+    draw_live_organs(g, art, mut c, x, y, 1.0 - bank * 0.17)
+    if s.blood >= BLOOD_MAX { c.ring(x, y, 20.0 + std.f32.sin(g.t * 8.0) * 2.0, 2.0, 0xFFD01818, 0.7) }
+}
+
+/// The parts of the organs that move and that show their charge: each lights up in its own colour as it gets
+/// ready, and goes dark when it has fired. `lean` narrows the ship as it banks.
+priv fn draw_live_organs(g: Game, art: Art, mut c: Canvas, x: f32, y: f32, lean: f32) {
+    let s = g.ship
+    let o = g.organs
+    if o.heart > 0 {
+        // Two blows and a rest, in time with the pulse it sends out
+        let since = HEART_PERIOD_S - s.heart_wait
+        let beat = std.f32.max(1.0 - since * 5.0, 0.0) + std.f32.max(0.6 - std.f32.abs(since - 0.3) * 5.0, 0.0)
+        for i in 0..o.heart.to_u32() {
+            let hx = x + (if i == 0 { -15.0 } else { 15.0 }) * BODY * lean
+            let hy = y + 6.0 * BODY
+            c.glow(hx, hy, 15.0 + beat * 9.0, ORGAN_HUES[4], 0.45 + beat * 0.6)
+            let size = 0.52 + beat * 0.13
+            c.blit_pose(art.heart, hx, hy, Pose { angle: if i == 0 { -0.25 } else { 0.25 }, sx: size, sy: size, tint: 0xFFFFB0A0, k: weight(beat * 0.35) })
+        }
+    }
+    if o.bone > 1 {
+        // The saws wait on their hubs, spinning up, and are gone while they fly
+        let away = false
+        for b in g.shots { if b.kind == SHOT_SAW { away = true } }
+        if !away {
+            let ready = std.f32.clamp(1.0 - s.saw_wait / SAW_PERIOD_S, 0.0, 1.0)
+            for side in 0..2u32 {
+                let bx = x + (if side == 0 { -35.0 } else { 35.0 }) * BODY * lean
+                draw_saw(mut c, bx, y + 15.0 * BODY, g.t * (4.0 + ready * 22.0) * (if side == 0 { -1.0 } else { 1.0 }), 0.6 + ready * 0.4)
+            }
+        }
+    }
+    if o.maw > 0 {
+        // Bile wells up in the throat
+        let ready = std.f32.clamp(1.0 - s.bile_wait / BILE_PERIOD_S, 0.0, 1.0)
+        c.glow(x, y - 17.0 * BODY, 5.0 + ready * 8.0, ORGAN_HUES[2], 0.3 + ready * 0.7)
+        c.disc(x, y - 16.0 * BODY, ready * 3.2, 0xFFE09018, 256)
+        c.disc(x - 0.8, y - 16.0 * BODY - 0.8, ready * 1.2, 0xFFFFF4C0, 256)
+        if o.maw > 1 { for side in 0..2u32 { c.glow(x + (if side == 0 { -13.6 } else { 13.6 }) * BODY * lean, y - 11.0 * BODY, 7.0 + ready * 5.0, ORGAN_HUES[2], 0.4 + ready * 0.4) } }
+    }
+    if o.eye > 0 {
+        let blink: f32 = if std.f32.fract(g.t * 0.27) > 0.96 { 1.0 } else { 0.0 }
+        let ready = if o.eye > 1 { std.f32.clamp(1.0 - s.ray_wait / RAY_PERIOD_S, 0.0, 1.0) } else { std.f32.clamp(1.0 - s.eye_wait / EYE_PERIOD_S, 0.0, 1.0) }
+        c.glow(x, y - 7.0 * BODY, 11.0 + ready * 5.0, ORGAN_HUES[0], 0.35 + ready * 0.55)
+        c.eyeball(x, y - 7.0 * BODY, 7.4 * BODY, s.look_x, s.look_y, 0xFF30A0F0, blink)
+        if o.eye > 1 {
+            for side in 0..2u32 {
+                let sway = std.f32.sin(g.t * 2.6 + side.to_f32() * 2.0) * 0.9
+                let ex = x + ((if side == 0 { -22.0 } else { 22.0 }) * BODY) * lean + sway
+                let ey = y - 14.0 * BODY + std.f32.cos(g.t * 2.1 + side.to_f32()) * 0.7
+                c.glow(ex, ey, 7.0 + ready * 4.0, ORGAN_HUES[0], 0.3 + ready * 0.5)
+                c.eyeball(ex, ey, 5.6 * BODY, s.look_x, s.look_y, 0xFF30A0F0, if side == 0 { blink } else { 0.0 })
+            }
+        }
+    }
+}
+
+/// The bone saw: a hub and hooked teeth. `turn` is how far it has spun.
+priv fn draw_saw(mut c: Canvas, x: f32, y: f32, turn: f32, size: f32) {
+    c.disc(x, y, 6.4 * size, 0xFF140A08, 200)
+    for i in 0..6u32 {
+        let a = i.to_f32() * 1.0472 + turn
+        for k in 0..4u32 {
+            let q = (2.6 + k.to_f32() * 1.7) * size
+            c.disc(x + std.f32.cos(a + k.to_f32() * 0.16) * q, y + std.f32.sin(a + k.to_f32() * 0.16) * q, (1.7 - k.to_f32() * 0.34) * size, if k > 1 { 0xFFFFF6DC } else { 0xFFC0A888 }, 256)
+        }
+    }
+    c.disc(x, y, 2.6 * size, 0xFF8A1020, 256)
+    c.disc(x - 0.6, y - 0.8, size, 0xFFFF9080, 256)
+}
+
+priv fn game_flicker(g: Game) -> f32 { hash_unit((g.t * 60.0).to_i32(), 3, 8) }
+
+/// The screens that stop play, over everything.
+priv fn draw_menus(g: Game, mut c: Canvas) {
+    if g.mode is .GameOver {
+        c.fill_rect(0, 78, 384, 104, 0xFF100004, 190)
+        c.text_mid("FLATLINE", 88, 4, 0xFFFFD0C0, 0xFFB00810, 256)
+        c.text_mid("SAINT IO IS DEAD. THE GATE IS OPEN. IT WAS ${g.killer}.", 128, 1, 0xFFFFF0E0, 0xFFE0A080, 256)
+        if g.new_best {
+            c.text_mid("SCORE ${g.score} - A NEW BEST", 142, 1, 0xFFFFFFFF, 0xFFFFD060, 256)
+        } else {
+            c.text_mid("SCORE ${g.score}   BEST ${g.best}", 142, 1, 0xFFFFF0E0, 0xFFE0A080, 256)
+        }
+        if (g.mode_t * 2.5).to_u32() % 2 == 0 { c.text_mid("SPACE - STEAL MORE BLOOD", 162, 1, 0xFFFFFFFF, 0xFFFFC080, 256) }
+    }
+    if g.paused || g.settings_open { draw_settings(g, mut c) }
+}
+
+priv fn title_ship_x(g: Game) -> f32 { 192.0 + std.f32.sin(g.t * 0.9) * 70.0 }
+
+priv fn draw_title(g: Game, art: Art, mut c: Canvas) {
+    let frame = (g.t * 7.0).to_u64() % FRAMES
+    draw_skyline(mut c, art, g.t, 0.0)
+    draw_rain(mut c, g.t, 200, 0xFF90A8D8, 0.12, 15)
+    // What waits below stands behind the city, and it is awake
+    let lift = std.f32.sin(g.t * 0.5) * 2.0
+    c.blit_smooth(art.title_eye, 192.0, 180.0 + lift, Grade { light: 0xFF9080B0, tint: 0xFF1C0C28, k: 60 })
+    let (lx, ly) = look_towards(192.0, 145.0 + lift, title_ship_x(g), 219.0)
+    c.burning_eye(192.0, 145.0 + lift, 17.0, lx, ly, g.t)
+    draw_logo(art.logo, mut c, 8, g.t)
+    let x = title_ship_x(g)
+    let y = 219.0 + std.f32.sin(g.t * 1.7) * 3.0
+    for side in 0..2u32 { c.glow(x + (if side == 0 { -7.6 } else { 7.6 }), y + 27.0, 11.0 + game_flicker(g) * 5.0, 0xFF3078FF, 1.2) }
+    c.blit_pose(art.ship[frame], x, y, Pose { angle: std.f32.cos(g.t * 0.9) * 0.12, sx: 1.15 / BODY, sy: 1.15 / BODY })
+    draw_tank(mut c, x, y + 9.8, 1.15, 1.0, g.t)
+    if g.best > 0 {
+        let best = "BEST ${g.best}"
+        c.text(best, 376 - text_width(best, 1), 243, 1, 0xFFFFF4E0, 0xFFFFC060, 256)
+    }
+    c.text("TAB - SETTINGS", 8, 243, 1, 0xFFE8E8FF, 0xFF90A0C0, 256)
+    c.fill_rect(0, 254, 384, 34, 0xFF05040A, 190)
+    c.fill_rect(0, 254, 384, 1, 0xFFFF2890, 220)
+    if (g.t * 2.0).to_u32() % 2 == 0 { c.text_mid("PRESS SPACE", 259, 2, 0xFFFFFFFF, 0xFFFF90A0, 256) }
+    c.text_mid("ARROWS FLY   SHIFT PRECISE   SPACE FIRE   X NOVA   ESC PAUSE", 278, 1, 0xFFE8E8FF, 0xFF90A0C0, 256)
+}

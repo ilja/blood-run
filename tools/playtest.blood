@@ -1,0 +1,139 @@
+/// Plays the game without a window: a simple bot flies the real game step, and this program saves
+/// pictures, the sound track and a report. Run it with
+/// `blood run --release bloodrun.playtest.main -- STAGE SECONDS PICTURE_EVERY_S SEED [godmode]`.
+namespace bloodrun.playtest
+
+/// Dodges the nearest shots, lines up under foes and collects organs.
+fn bot_keys(g: bloodrun.Game, n: u64) -> u32 {
+    if g.mode is .Title || g.mode is .Briefing { return if n % 240 == 230 { bloodrun.KEY_FIRE } else { 0 } }
+    let s = g.ship
+    let fx: f32 = 0.0
+    let fy: f32 = 0.0
+    for b in g.foe_shots {
+        // Look a little ahead along the shot's path
+        let bx = b.x + b.vx * 0.16
+        let by = b.y + b.vy * 0.16
+        let d = std.f32.hypot(bx - s.x, by - s.y)
+        if d < 52.0 {
+            let k = (52.0 - d) / 52.0 * 3.4
+            fx += (s.x - bx) / std.f32.max(d, 1.0) * k
+            fy += (s.y - by) / std.f32.max(d, 1.0) * k
+        }
+    }
+    for f in g.foes {
+        let d = std.f32.hypot(f.x - s.x, f.y - s.y)
+        let r = bloodrun.foe_radius(f.kind) + 46.0
+        if d < r {
+            fx += (s.x - f.x) / std.f32.max(d, 1.0) * 1.5
+            fy += (s.y - f.y) / std.f32.max(d, 1.0) * 1.5
+        }
+    }
+    let tx: f32 = 192.0
+    let ty: f32 = 232.0
+    if bloodrun.nearest_foe(g, s.x, 40.0, 500.0) is .Some(i) { tx = g.foes[i].x }
+    if g.drops.len() > 0 {
+        tx = g.drops[0].x
+        ty = g.drops[0].y
+    }
+    fx += std.f32.clamp((tx - s.x) / 26.0, -1.0, 1.0)
+    fy += std.f32.clamp((ty - s.y) / 26.0, -1.0, 1.0)
+    let k = bloodrun.KEY_FIRE
+    if fx < -0.35 { k |= bloodrun.KEY_LEFT }
+    if fx > 0.35 { k |= bloodrun.KEY_RIGHT }
+    if fy < -0.35 { k |= bloodrun.KEY_UP }
+    if fy > 0.35 { k |= bloodrun.KEY_DOWN }
+    if s.blood >= bloodrun.BLOOD_MAX && (g.foe_shots.len() > 25 || g.foes.len() > 6) && n % 2 == 0 { k |= bloodrun.KEY_NOVA }
+    k
+}
+
+fn number(args: Vec<str>, i: u64, fallback: u64) -> u64 fails { std.Malformed, std.Overflow } {
+    if i < args.len() { std.num.parse_u64(args[i])? } else { fallback }
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let stage = number(args, 0, 0)?.to_u32()
+        let seconds = number(args, 1, 60)?
+        let every = number(args, 2, 5)?
+        let seed = number(args, 3, 7)?.to_u32()
+        let immortal = args.len() > 4
+        let t0 = std.perf.now_ns()
+        let art = bloodrun.bake_art()
+        let t1 = std.perf.now_ns()
+        let mixer = bloodrun.Mixer.new()
+        assert mixer.load_recordings("assets/recordings.bin")
+        let t2 = std.perf.now_ns()
+        let screen = bloodrun.Screen.new()
+        let c = bloodrun.Canvas.new(bloodrun.PIXEL_W, bloodrun.PIXEL_H)
+        let g = bloodrun.Game.new(seed)
+        g.terrain.reset(0.0)
+        if stage < bloodrun.WORLDS { bloodrun.start_run(mut g, art, stage) }
+        let step_ns: u64 = 0
+        let draw_ns: u64 = 0
+        let worst: u64 = 0
+        let most_shots: u64 = 0
+        let most_drops: u64 = 0
+        let life_lost: f32 = 0.0
+        let boss_at: u64 = 0
+        let log: str = ""
+        let sound = std.bytes.Bytes.new()
+        let nukes: u64 = 0
+        let bombs: u64 = 0
+        for n in 0..seconds * 60 {
+            let life = g.ship.life
+            let lives = g.lives
+            let mode = g.mode
+            let was_stage = g.stage
+            if immortal && g.ship.life < 40.0 { g.ship.life = 100.0 }
+            let keys = bot_keys(g, n)
+            let a = std.perf.now_ns()
+            g.step(art, keys)
+            for c in g.cues { if c.clip == bloodrun.CLIP_BLAST { nukes += 1 } }
+            for b in g.bombs { if b.t < 0.02 { bombs += 1 } }
+            let b = std.perf.now_ns()
+            if g.ship_changed {
+                art.ship = bloodrun.bake_ship(g.organs)
+                g.ship_changed = false
+                log.push("  ${n / 60}s organs eye ${g.organs.eye} ribs ${g.organs.bone} maw ${g.organs.maw} tentacle ${g.organs.tentacle} heart ${g.organs.heart}\n")
+            }
+            screen.draw(g, art)
+            let d = std.perf.now_ns()
+            step_ns += b - a
+            draw_ns += d - b
+            worst = std.num.max(worst, d - a)
+            most_shots = std.num.max(most_shots, g.foe_shots.len())
+            most_drops = std.num.max(most_drops, g.blood.len())
+            if g.boss_seen && g.boss_dead_t == 0.0 && boss_at == 0 { boss_at = n + 1 }
+            if g.boss_dead_t > 0.0 && boss_at > 0 {
+                log.push("  ${n / 60}s boss ${g.stage} died after ${(n - boss_at) / 60}s, blood ${g.ship.blood.to_u64()}; so far $nukes big blasts, $bombs bombs dropped\n")
+                boss_at = 0
+            }
+            if !g.boss_seen { boss_at = 0 }
+            if g.ship.life < life { life_lost += life - g.ship.life }
+            if g.lives < lives { log.push("  ${n / 60}s lost a life to ${g.killer}, stage ${g.stage} at ${g.stage_t.to_u64()}s\n") }
+            if g.mode != mode || g.stage != was_stage { log.push("  ${n / 60}s mode ${mode_name(g.mode)} stage ${g.stage} clock ${g.stage_t.to_u64()}s score ${g.score}\n") }
+            for x in mixer.mix(mut g, 800) { sound.push_u32_le(x.to_bits()) }
+            if n % (every * 60) == every * 60 - 1 {
+                std.mem.swap(mut c.px, mut screen.px)
+                bloodrun.write_ppm(c, "out/s${stage}_${1000 + n / 60}.ppm")?
+                std.mem.swap(mut c.px, mut screen.px)
+            }
+        }
+        std.sys.Fs.write("out/s${stage}.f32", std.bytes.Bytes.into_vec(move sound))?
+        let frames = seconds * 60
+        std.sys.Stdio.write_out("art ${(t1 - t0) / 1000000} ms, sound ${(t2 - t1) / 1000000} ms\nstep ${step_ns / frames / 1000} us, draw ${draw_ns / frames / 1000} us, worst frame ${worst / 1000} us\nmost shots $most_shots, most drops $most_drops, life lost ${life_lost.to_u64()}, kills ${g.kills}, score ${g.score}\n$log")?
+    }
+}
+
+fn mode_name(m: bloodrun.Mode) -> str {
+    match m {
+        .Title => "title"
+        .Briefing => "briefing"
+        .Playing => "playing"
+        .Descent => "descent"
+        .Dying => "dying"
+        .GameOver => "game over"
+        .Victory => "victory"
+    }
+}

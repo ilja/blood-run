@@ -1,0 +1,21 @@
+/// Draws every street scene at three moments, then the walkers, to judge them without hunting for them.
+namespace bloodrun.scenes
+
+pub fn main() fails { std.sys.IoError } {
+    let c = bloodrun.Canvas.new(2030, 2030)
+    for i in 0..c.px.len() { c.px[i] = 0xFF2A2E3A }
+    // The ones after Bosch first, then the rest
+    for n in 0..bloodrun.SCENE_KINDS {
+        let kind = (n + 23) % bloodrun.SCENE_KINDS
+        let s = bloodrun.bake_scene(bloodrun.Scene { kind, x: 0.0, y: 0.0, size: 2.6, p: 0.45, id: kind * 7 + 3 }, 2.3, true)
+        let x = 74.0 + (n % 7).to_f32() * 145.0
+        let y = 74.0 + (n / 7).to_f32() * 145.0
+        c.shadow(s, x + 3.0, y + 4.0, 150)
+        c.blit(s, x, y, 0, 0)
+    }
+    let art = bloodrun.bake_walkers()
+    for w in 0..bloodrun.WORLDS {
+        for n in 0..5u32 { c.blit_pose(art[bloodrun.walker_index(w, n, n, n)], 26.0 + n.to_f32() * 30.0 + w.to_f32() * 165.0, 960.0, bloodrun.Pose { sx: 2.0, sy: 2.0 }) }
+    }
+    provide { std.sys.Host } { bloodrun.write_ppm(c, "out/scenes.ppm")? }
+}

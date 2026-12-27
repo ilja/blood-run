@@ -1,0 +1,1717 @@
+/// Every sprite in the game, modelled from the shapes in bake.blood.
+namespace bloodrun
+
+pub const FRAMES: u64 = 4
+priv const OUTLINE: u32 = 0xFF0A0308
+
+/// How far each organ has grown, 0 to 2. Each one changes the ship's shape and what it can do.
+@derive(Copy)
+pub struct Organs { pub eye: u8 = 0, pub bone: u8 = 0, pub maw: u8 = 0, pub tentacle: u8 = 0, pub heart: u8 = 0 }
+
+pub fn Organs.count(o: Organs) -> u8 { o.eye + o.bone + o.maw + o.tentacle + o.heart }
+
+pub struct Art {
+    pub ship: Vec<Sprite>
+    pub foes: Vec<Sprite>
+    pub gibs: Vec<Sprite>
+    pub organs: Vec<Sprite>
+    pub props: Vec<Sprite>
+    pub canister: Sprite
+    /// The heart as it sits on the ship, without the bright edge of a pickup.
+    pub heart: Sprite
+    /// The people on the pavements: see `walker_index`.
+    pub walkers: Vec<Sprite>
+    pub bomb: Sprite
+    /// A nuclear cloud from above, and from the side.
+    pub plume: Sprite
+    pub mushroom: Sprite
+    pub nyx: Sprite
+    pub saint_asleep: Sprite
+    pub saint_awake: Sprite
+    pub clinic: Sprite
+    /// The ship close up, for the story, and what stands behind the title.
+    pub hero: Sprite
+    pub title_eye: Sprite
+    /// The pieces of the bosses: part * PART_TURNS + turn.
+    pub parts: Vec<Sprite>
+    pub logo: Logo
+}
+
+/// A slow pulse, 0..1, for animation frame `f`.
+priv fn pulse(f: u64) -> f32 { 0.5 - 0.5 * std.f32.cos(f.to_f32() * 6.283 / FRAMES.to_f32()) }
+
+/// The runner's ship: a black courier with one stolen wing, neon piping, a cable-stuffed spine and the
+/// cargo tank on its back. Flesh spreads from the tank as organs grow.
+pub fn bake_ship(o: Organs) -> Vec<Sprite> {
+    let out: Vec<Sprite> = []
+    for f in 0..FRAMES { out.push(bake_ship_frame(o, f, BODY)) }
+    out
+}
+
+/// One frame of the ship at any size. The story shows it close up.
+priv fn bake_ship_frame(o: Organs, f: u64, size: f32) -> Sprite {
+    let p = pulse(f)
+    let b = Bake.scaled(64, 64, 7, 16, RES_F * size)
+    let n = o.count()
+    // Left wing: a clean forward-swept blade
+    b.plate(29.0, 34.0, 7.0, 11.0, 38.0, 3.2, 0.0, 1.6, MAT_MATTE)
+    b.plate(13.0, 40.0, 2.6, 8.0, 24.0, 0.8, 0.5, 1.2, MAT_MATTE)
+    b.limb(12.0, 36.5, 0.5, 25.0, 31.5, 0.5, 2.4, MAT_CYAN)
+    b.limb(8.4, 26.0, 0.45, 11.2, 36.0, 0.45, 1.8, MAT_CYAN)
+    // Right wing: salvage. Shorter, thicker, patched, with a hazard panel
+    b.plate(35.0, 34.0, 8.0, 51.0, 40.0, 5.0, 0.0, 1.8, MAT_FOE_HULL)
+    b.plate(44.0, 33.0, 3.2, 47.0, 45.0, 2.6, 1.6, 0.8, MAT_HAZARD)
+    b.plate(52.0, 32.0, 2.0, 54.0, 47.0, 1.6, 0.8, 1.2, MAT_GUNMETAL)
+    b.limb(38.0, 30.0, 0.45, 49.0, 35.5, 0.45, 2.6, MAT_PINK)
+    for i in 0..4u32 { b.ball(38.5 + i.to_f32() * 1.5, 41.0, 1.6, 0.5, 0.5, 0.8, MAT_CHROME) }
+    // Guns: matched barrels, mismatched housings
+    b.limbs(15.0, 26.0, 0.9, 15.0, 41.0, 1.9, 2.4, MAT_CHROME)
+    b.plate(15.0, 33.0, 2.6, 15.0, 42.0, 2.2, 3.0, 1.4, MAT_MATTE)
+    b.plate(49.0, 31.0, 3.0, 49.0, 43.0, 2.6, 3.0, 1.4, MAT_GUNMETAL)
+    b.balls(15.0, 25.6, 2.0, 0.9, 0.9, 1.2, MAT_AMBER)
+    // Tail fins and twin engines with chrome throats
+    b.plates(26.0, 45.0, 3.4, 18.0, 54.0, 1.2, 0.5, 1.0, MAT_MATTE)
+    b.limb(18.6, 53.0, 0.45, 24.0, 47.5, 0.45, 2.0, MAT_PINK)
+    b.limb(45.4, 53.0, 0.45, 40.0, 47.5, 0.45, 2.0, MAT_CYAN)
+    b.plates(26.4, 36.0, 3.2, 26.4, 50.0, 3.6, 2.4, 2.6, MAT_GUNMETAL)
+    b.limbs(26.4, 50.0, 3.3, 26.4, 52.6, 2.5, 2.4, MAT_CHROME)
+    b.balls(26.4, 53.0, 4.0, 1.9, 1.5, 2.0, MAT_THRUST)
+    for i in 0..3u32 { b.limbs(23.8, 40.0 + i.to_f32() * 2.6, 0.4, 29.0, 40.0 + i.to_f32() * 2.6, 0.4, 5.4, MAT_CABLE) }
+    // Needle nose, armoured spine and a pilot sunk deep in it
+    b.plate(32.0, 5.0, 0.9, 32.0, 20.0, 4.2, 2.0, 3.6, MAT_MATTE)
+    b.plate(32.0, 19.0, 4.4, 32.0, 34.0, 6.6, 2.0, 4.4, MAT_MATTE)
+    b.plate(32.0, 33.0, 6.4, 32.0, 50.0, 4.4, 2.0, 4.4, MAT_MATTE)
+    b.limb(32.0, 2.0, 0.35, 32.0, 8.0, 0.5, 4.0, MAT_CHROME)
+    b.limbs(30.6, 9.0, 0.35, 28.6, 19.0, 0.35, 5.6, MAT_CYAN)
+    // Hacker's gear: a dish, whip aerials and loose cable
+    b.ball(38.4, 27.0, 5.0, 2.4, 2.4, 1.2, MAT_CHROME)
+    b.ball(38.4, 27.0, 6.0, 0.7, 0.7, 1.4, MAT_AMBER)
+    b.limb(25.4, 30.0, 0.35, 20.0, 19.0, 0.25, 6.0, MAT_CHROME)
+    b.limb(26.4, 29.0, 0.35, 23.4, 17.0, 0.25, 6.0, MAT_CHROME)
+    b.cable(27.0, 31.0, 28.0, 44.0, 2.0, 0.6, 6.0, MAT_CABLE)
+    b.cable(37.6, 32.0, 36.0, 46.0, 1.4, 0.6, 6.0, MAT_PINK)
+    b.cable(38.6, 33.0, 37.4, 45.0, 2.2, 0.5, 6.0, MAT_CABLE)
+    if o.eye == 0 {
+        b.ball(32.0, 24.0, 4.6, 2.9, 6.2, 4.4, MAT_CHROME)
+        b.ball(32.0, 23.6, 5.4, 2.2, 5.4, 4.2, MAT_PINK)
+        b.limb(29.6, 22.5, 0.4, 34.4, 22.5, 0.4, 9.4, MAT_MATTE)
+    }
+    // The cargo: a glass tank of living blood between chrome collars. draw.blood fills it live
+    b.plate(32.0, 34.0, 3.6, 32.0, 47.0, 3.6, 5.6, 1.2, MAT_BLACK)
+    b.limb(28.8, 34.2, 1.0, 35.2, 34.2, 1.0, 6.6, MAT_CHROME)
+    b.limb(28.8, 46.8, 1.0, 35.2, 46.8, 1.0, 6.6, MAT_CHROME)
+    // Flesh creeps out from the leaking tank, a little further with each organ
+    if n > 0 {
+        let reach = 6.0 + std.f32.min(n.to_f32(), 6.0) * 1.3
+        for i in 0..std.num.min(n.to_u32() / 2 + 1, 4) {
+            let y = 37.0 + i.to_f32() * 4.0
+            b.cables(28.0, y, 32.0 - reach, y + 2.0 - i.to_f32(), 2.0, 0.8 + p * 0.2, 5.0, MAT_GORE)
+            b.balls(32.0 - reach, y + 2.0 - i.to_f32(), 3.4, 1.7 + p * 0.4, 1.5, 1.8, MAT_FLESH)
+        }
+    }
+    // Each organ has a place and a shape of its own, so one look tells you what you are. What moves or
+    // glows with its charge is drawn live by draw_ship: eyeballs, saws, hearts, bile
+    if o.bone > 0 {
+        // Ribs: a cage that opens forward, past the wings, bolted on with chrome
+        b.limbs(25.0, 35.0, 2.7, 6.0, 31.0, 2.4, 5.0, MAT_BONE)
+        b.limbs(6.0, 31.0, 2.4, 1.0, 7.0, 0.4, 5.0, MAT_BONE)
+        b.limbs(24.0, 41.0, 2.6, 0.0, 42.0, 2.2, 4.0, MAT_BONE)
+        b.limbs(0.0, 42.0, 2.2, -7.0, 20.0, 0.4, 4.0, MAT_BONE)
+        b.limbs(16.0, 33.0, 2.8, 13.4, 32.4, 2.8, 5.4, MAT_CHROME)
+        b.balls(25.0, 37.0, 4.0, 3.0, 4.0, 2.6, MAT_GORE)
+        if o.bone > 1 {
+            b.limbs(24.0, 47.0, 2.4, 2.0, 53.0, 2.0, 3.0, MAT_BONE)
+            b.limbs(2.0, 53.0, 2.0, -9.0, 36.0, 0.4, 3.0, MAT_BONE)
+            // Hubs for the saws
+            b.balls(-3.0, 47.0, 4.0, 3.0, 3.0, 3.0, MAT_CHROME)
+        }
+    }
+    if o.maw > 0 {
+        // The nose has become a mouth: two jaws, a tongue, and teeth you can count
+        let gape = 5.0 + p * 3.6
+        b.ball(32.0, 11.0, 5.0, gape + 3.4, 11.0, 2.0, MAT_BLACK)
+        b.limb(32.0, 20.0, 2.8, 32.0 + p * 1.6, 7.0 - p * 3.0, 1.5, 5.4, MAT_GORE)
+        b.limbs(27.0, 24.0, 4.4, 30.0 - gape * 1.6, 10.0, 3.6, 6.0, MAT_FLESH)
+        b.limbs(30.0 - gape * 1.6, 10.0, 3.6, 32.0 - gape * 0.8, -3.0, 1.4, 6.0, MAT_FLESH)
+        b.limbs(24.4, 23.0, 1.0, 27.6 - gape * 1.6, 9.0, 0.8, 10.0, MAT_CHROME)
+        for t in 0..4u32 {
+            let y = 1.0 + t.to_f32() * 4.6
+            let edge = 32.0 - gape * (1.0 + 0.36 * std.f32.sin((t.to_f32() + 0.8) * 0.7))
+            b.limbs(edge - 1.0, y, 1.5, edge + 4.4, y - 0.8, 0.3, 9.6, MAT_BONE)
+        }
+        if o.maw > 1 {
+            // Mandibles, and a bladder of bile on each cheek
+            b.limbs(24.0, 22.0, 3.2, 11.0, 9.0, 2.6, 6.0, MAT_DEVIL)
+            b.limbs(11.0, 9.0, 2.6, 21.0, -12.0, 0.4, 6.0, MAT_BONE)
+            b.balls(18.4, 21.0, 4.0, 5.6 + p * 0.6, 6.4 + p * 0.6, 5.0, MAT_AMBER)
+            b.cables(18.4, 15.0, 27.0, 14.0, -1.6, 0.9, 9.0, MAT_GORE)
+        }
+    }
+    if o.tentacle > 0 {
+        // A knot of muscle over the engines, with nerve ends that spark
+        b.growths(32.0, 53.0, 12.0, 4.6, 3.6, 16, 2.9, MAT_FLESH)
+        b.limbs(26.0, 51.0, 3.6, 19.0, 57.0, 2.8, 4.0, MAT_FLESH)
+        b.balls(27.0, 52.0, 6.4, 1.3, 1.3, 1.4, MAT_SLAG)
+        b.balls(21.0, 55.4, 6.0, 1.1, 1.1, 1.4, MAT_SLAG)
+    }
+    if o.heart > 0 {
+        // Arteries, lit from inside, from each heart to the tank and out to the guns
+        b.cable(17.0, 38.0, 29.0, 41.0, 3.0, 1.5, 8.0, MAT_TANK)
+        b.cable(17.0, 36.0, 14.0, 26.0, -1.0, 1.1, 6.0, MAT_TANK)
+        b.ball(17.0, 38.0, 3.0, 9.0, 9.0, 4.0, MAT_GORE)
+        if o.heart > 1 {
+            b.cable(47.0, 38.0, 35.0, 41.0, 3.0, 1.5, 8.0, MAT_TANK)
+            b.cable(47.0, 36.0, 50.0, 26.0, -1.0, 1.1, 6.0, MAT_TANK)
+            b.ball(47.0, 38.0, 3.0, 9.0, 9.0, 4.0, MAT_GORE)
+        }
+    }
+    if o.eye > 0 {
+        // One great eye where the pilot sat; later two more, on stalks
+        b.ball(32.0, 25.0, 6.0, 9.4, 9.4, 6.0, MAT_FLESH)
+        b.limb(25.0, 18.6, 1.2, 39.0, 18.6, 1.2, 11.6, MAT_CHROME)
+        b.cables(27.0, 30.0, 25.0, 38.0, 1.0, 0.9, 9.0, MAT_GORE)
+        if o.eye > 1 {
+            b.cables(25.0, 27.0, 10.0, 19.0, -5.0, 2.0, 11.0, MAT_FLESH)
+            b.balls(10.0, 18.0, 9.0, 6.8, 6.8, 5.0, MAT_FLESH)
+        }
+    }
+    b.finish(OUTLINE)
+}
+
+// Foe kinds index `Art.foes` as kind * FRAMES + frame, in this order.
+pub const DART: u32 = 0
+pub const GUNSHIP: u32 = 1
+pub const TURRET: u32 = 2
+pub const CARRIER: u32 = 3
+pub const TICK: u32 = 4
+pub const FLOATER: u32 = 5
+pub const WORM: u32 = 6
+pub const SAC: u32 = 7
+pub const IMP: u32 = 8
+pub const SKULL: u32 = 9
+pub const BARON: u32 = 10
+pub const COCOON: u32 = 11
+pub const STALKER: u32 = 12
+pub const SPIDER: u32 = 13
+pub const WARLORD: u32 = 14
+pub const RIDER: u32 = 15
+pub const BOMBER: u32 = 16
+pub const ZOMBIE: u32 = 17
+pub const MOSQUITO: u32 = 18
+// Bosses come last, one for each world in turn.
+pub const WARDEN: u32 = 19
+pub const GULLET: u32 = 20
+pub const BOG_MOTHER: u32 = 21
+pub const IRON_EYE: u32 = 22
+pub const GENERAL: u32 = 23
+pub const RED_KING: u32 = 24
+pub const FOE_KINDS: u32 = 25
+
+// The worlds, top to bottom.
+pub const WORLD_CITY: u32 = 0
+pub const WORLD_BLEED: u32 = 1
+pub const WORLD_SWAMP: u32 = 2
+pub const WORLD_FOUNDRY: u32 = 3
+pub const WORLD_WINTER: u32 = 4
+pub const WORLD_HELL: u32 = 5
+pub const WORLDS: u32 = 6
+
+priv fn bake_foe(kind: u32, f: u64) -> Sprite {
+    let p = pulse(f)
+    match kind {
+        0 => {
+            let b = Bake.body(36, 36, 11)
+            b.plates(17.0, 12.0, 5.0, 5.0, 8.0, 2.0, 0.0, 2.0, MAT_FOE_HULL)
+            b.plate(18.0, 5.0, 4.0, 18.0, 30.0, 1.4, 2.0, 3.0, MAT_GUNMETAL)
+            b.limbs(6.0, 7.0, 1.4, 6.0, 20.0, 0.9, 1.0, MAT_BRASS)
+            b.ball(18.0, 20.0, 4.0, 2.0, 4.0, 3.0, MAT_LAVA)
+            b.limbs(7.0, 10.0, 0.4, 14.0, 13.6, 0.4, 2.4, MAT_PINK)
+            b.limb(18.0, 8.0, 0.4, 18.0, 15.0, 0.4, 6.0, MAT_CYAN)
+            b.cables(12.0, 9.0, 16.0, 17.0, 2.0, 0.5, 3.0, MAT_CABLE)
+            b.balls(6.0, 20.8, 1.0, 0.8, 0.8, 1.0, MAT_AMBER)
+            b.finish(OUTLINE)
+        }
+        1 => {
+            let b = Bake.body(60, 52, 12)
+            b.plates(28.0, 20.0, 9.0, 8.0, 16.0, 5.0, 0.0, 2.5, MAT_FOE_HULL)
+            b.plate(30.0, 5.0, 8.0, 30.0, 32.0, 11.0, 2.0, 5.0, MAT_GUNMETAL)
+            b.plate(30.0, 31.0, 11.0, 30.0, 44.0, 4.0, 2.0, 5.0, MAT_FOE_HULL)
+            b.limbs(11.0, 14.0, 3.0, 11.0, 36.0, 2.0, 3.0, MAT_GUNMETAL)
+            b.balls(11.0, 36.0, 3.0, 1.6, 2.0, 2.0, MAT_LAVA)
+            b.ball(30.0, 30.0, 6.0, 4.0, 5.5, 4.0, MAT_LAVA)
+            b.plates(24.0, 9.0, 2.0, 24.0, 20.0, 2.0, 8.0, 1.5, MAT_BRASS)
+            b.limbs(13.0, 13.0, 0.5, 24.0, 17.0, 0.5, 3.0, MAT_PINK)
+            b.limbs(26.0, 34.0, 0.5, 28.6, 42.0, 0.5, 7.6, MAT_CYAN)
+            b.cables(15.0, 22.0, 24.0, 26.0, 4.0, 0.8, 5.0, MAT_CABLE)
+            b.cables(16.0, 24.0, 24.0, 29.0, 4.0, 0.6, 5.0, MAT_CABLE)
+            b.plate(30.0, 9.0, 3.0, 30.0, 21.0, 4.0, 7.0, 1.4, MAT_HAZARD)
+            b.limbs(8.0, 16.0, 1.2, 8.0, 27.0, 0.6, 3.0, MAT_CHROME)
+            for i in 0..3u32 { b.limbs(19.0 + i.to_f32() * 2.4, 11.6, 0.6, 19.0 + i.to_f32() * 2.4, 17.0, 0.6, 3.0, MAT_BLACK) }
+            b.finish(OUTLINE)
+        }
+        2 => {
+            let b = Bake.body(40, 40, 13)
+            b.plate(20.0, 4.0, 14.0, 20.0, 36.0, 14.0, -3.0, 3.0, MAT_STONE)
+            b.ball(20.0, 20.0, 0.0, 11.0, 11.0, 6.0, MAT_FOE_HULL)
+            b.limbs(16.0, 20.0, 2.0, 16.0, 35.0, 1.6, 5.0, MAT_GUNMETAL)
+            b.ball(20.0, 19.0, 4.0, 3.5, 3.5, 4.0, MAT_LAVA)
+            b.plates(8.0, 6.0, 2.0, 8.0, 34.0, 2.0, 0.6, 0.8, MAT_HAZARD)
+            b.ball(20.0, 19.0, 4.6, 5.4, 5.4, 3.0, MAT_CHROME)
+            b.ball(20.0, 19.0, 7.0, 2.8, 2.8, 3.0, MAT_PINK)
+            b.limbs(12.0, 12.0, 0.6, 12.0, 28.0, 0.6, 4.0, MAT_CYAN)
+            b.cables(10.0, 10.0, 17.0, 14.0, 3.0, 0.7, 5.0, MAT_CABLE)
+            b.finish(OUTLINE)
+        }
+        3 => {
+            let b = Bake.body(84, 64, 14)
+            b.plates(40.0, 26.0, 14.0, 10.0, 22.0, 8.0, 0.0, 3.0, MAT_FOE_HULL)
+            b.plate(42.0, 6.0, 11.0, 42.0, 56.0, 7.0, 2.0, 6.0, MAT_GUNMETAL)
+            b.limbs(13.0, 12.0, 4.0, 13.0, 40.0, 3.0, 3.0, MAT_FOE_HULL)
+            b.balls(13.0, 40.0, 3.0, 2.4, 2.4, 3.0, MAT_LAVA)
+            // The prize shows through a glass belly
+            b.ball(42.0, 34.0, 6.0, 9.0, 10.0, 4.0, MAT_BRASS)
+            b.ball(42.0, 34.0, 9.0, 7.0, 8.0, 3.0, MAT_GORE)
+            b.ball(40.0, 32.0, 10.0 + p, 3.0 + p, 3.4 + p, 3.0, MAT_FLESH)
+            for i in 0..3u32 {
+                b.limbs(18.0 + i.to_f32() * 5.0, 17.0, 0.5, 18.0 + i.to_f32() * 5.0, 30.0, 0.5, 3.4, MAT_CYAN)
+            }
+            b.plates(29.0, 12.0, 2.4, 29.0, 26.0, 3.0, 4.0, 1.4, MAT_HAZARD)
+            b.cables(20.0, 34.0, 36.0, 44.0, 7.0, 1.1, 6.0, MAT_CABLE)
+            b.cables(18.0, 32.0, 35.0, 40.0, 8.0, 0.8, 7.0, MAT_PINK)
+            b.plate(42.0, 9.0, 5.0, 42.0, 21.0, 6.0, 8.0, 1.6, MAT_MATTE)
+            b.limb(38.0, 13.0, 0.6, 46.0, 13.0, 0.6, 10.0, MAT_PINK)
+            b.limb(38.0, 16.0, 0.6, 46.0, 16.0, 0.6, 10.0, MAT_PINK)
+            b.limbs(33.0, 31.0, 1.2, 33.0, 38.0, 1.2, 9.0, MAT_CHROME)
+            b.limbs(9.0, 10.0, 0.4, 5.0, 2.0, 0.3, 4.0, MAT_CHROME)
+            b.finish(OUTLINE)
+        }
+        4 => {
+            // A dart that something hatched in
+            let b = Bake.body(44, 44, 15)
+            for i in 0..3u32 {
+                let y = 14.0 + i.to_f32() * 7.0
+                let k = std.f32.sin(f.to_f32() * 1.571 + i.to_f32() * 2.0) * 3.0
+                b.limbs(18.0, y, 1.6, 8.0, y - 5.0 + k, 1.3, 1.0, MAT_FLESH)
+                b.limbs(8.0, y - 5.0 + k, 1.3, 4.0, y + 5.0 + k, 0.4, 1.0, MAT_HORN)
+            }
+            b.plate(22.0, 6.0, 7.0, 22.0, 20.0, 5.0, 2.0, 3.0, MAT_FOE_HULL)
+            b.ball(22.0, 24.0, 2.0, 7.5, 10.0 + p, 6.0, MAT_GORE)
+            b.growths(22.0, 20.0, 6.0, 8.0, 6.0, 8, 2.2, MAT_FLESH)
+            b.limbs(20.0, 33.0, 1.4, 18.0, 40.0, 0.3, 5.0, MAT_BONE)
+            b.limbs(17.0, 9.0, 0.5, 19.0, 17.0, 0.5, 5.6, MAT_PINK)
+            b.cables(20.0, 12.0, 16.0, 24.0, 2.0, 0.6, 7.0, MAT_CABLE)
+            b.balls(19.6, 30.0, 6.6, 1.3, 1.3, 1.6, MAT_AMBER)
+            b.growths(22.0, 27.0, 4.0, 5.0, 7.0, 6, 1.0, MAT_ROT)
+            b.finish(OUTLINE)
+        }
+        5 => {
+            // The eyeball is drawn live, on top, so it can follow the player
+            let b = Bake.body(56, 64, 16)
+            for i in 0..5u32 {
+                let x = 16.0 + i.to_f32() * 6.0
+                let k = std.f32.sin(f.to_f32() * 1.571 + i.to_f32() * 1.3) * 3.5
+                b.limb(28.0, 14.0, 2.2, x + k, 6.0 - std.f32.abs(x - 28.0) * 0.2, 0.7, 0.0, MAT_GORE)
+            }
+            b.ball(28.0, 30.0, 0.0, 19.0, 19.0 + p, 12.0, MAT_FLESH)
+            b.growths(28.0, 17.0, 13.0, 5.0, 8.0, 9, 3.2, MAT_GORE)
+            b.balls(12.0, 34.0, 4.0, 3.0, 9.0, 5.0, MAT_FLESH)
+            b.ball(28.0, 47.0, 5.0, 11.0, 4.0, 5.0, MAT_FLESH)
+            b.cables(10.0, 26.0, 18.0, 46.0, 5.0, 0.9, 8.0, MAT_CABLE)
+            b.cables(12.0, 23.0, 20.0, 15.0, -3.0, 0.8, 9.0, MAT_CHROME)
+            b.balls(10.0, 26.0, 7.0, 2.2, 2.2, 2.4, MAT_CHROME)
+            b.balls(10.0, 26.0, 9.0, 1.0, 1.0, 1.4, MAT_CYAN)
+            for i in 0..7u32 { b.limb(19.0 + i.to_f32() * 3.0, 45.0, 0.9, 19.0 + i.to_f32() * 3.0, 49.0 - std.f32.abs(i.to_f32() - 3.0), 0.2, 11.0, MAT_BONE) }
+            b.finish(OUTLINE)
+        }
+        6 => {
+            let b = Bake.body(30, 30, 17)
+            b.ball(15.0, 15.0, 0.0, 9.0 + p, 9.5 - p * 0.6, 8.0, MAT_ROT)
+            b.ball(15.0, 14.0, 5.0, 5.5, 4.0, 4.0, MAT_FLESH)
+            b.limbs(8.0, 15.0, 1.6, 2.0, 11.0 + p * 4.0, 0.3, 3.0, MAT_HORN)
+            b.limb(15.0, 7.0, 0.7, 15.0, 23.0, 0.7, 8.0, MAT_CHROME)
+            b.balls(11.0, 18.0, 7.0, 1.0, 1.0, 1.4, MAT_AMBER)
+            b.limbs(9.0, 19.0, 1.2, 4.0, 23.0 - p * 3.0, 0.2, 3.0, MAT_HORN)
+            b.growths(15.0, 12.0, 6.0, 3.0, 7.0, 5, 1.0, MAT_BONE)
+            b.finish(OUTLINE)
+        }
+        7 => {
+            let b = Bake.body(48, 52, 18)
+            b.ball(24.0, 26.0, 0.0, 15.0 + p * 2.0, 17.0 + p * 1.5, 13.0, MAT_FLESH)
+            b.growths(24.0, 27.0, 11.0, 13.0, 9.0, 11, 4.0 + p, MAT_ROT)
+            b.growths(24.0, 24.0, 12.0, 14.0, 8.0, 8, 3.0, MAT_GORE)
+            b.limb(24.0, 10.0, 3.0, 24.0, 3.0, 1.0, 4.0, MAT_GORE)
+            b.cables(12.0, 20.0, 18.0, 40.0, -5.0, 0.8, 12.0, MAT_GORE)
+            b.growths(24.0, 28.0, 10.0, 11.0, 12.0, 9, 1.4, MAT_AMBER)
+            b.limb(20.0, 4.0, 1.6, 28.0, 4.0, 1.6, 4.0, MAT_CHROME)
+            b.finish(OUTLINE)
+        }
+        8 => {
+            let b = Bake.body(68, 52, 19)
+            let flap = std.f32.cos(f.to_f32() * 1.571) * 7.0
+            // Wing bones with skin stretched between them
+            b.plates(28.0, 22.0, 7.0, 8.0, 14.0 - flap, 8.0, -3.0, 1.2, MAT_DEVIL)
+            b.limbs(28.0, 19.0, 2.4, 14.0, 9.0 - flap, 1.8, 0.0, MAT_HORN)
+            b.limbs(14.0, 9.0 - flap, 1.8, 4.0, 24.0 - flap, 0.5, 0.0, MAT_HORN)
+            b.limbs(14.0, 9.0 - flap, 1.4, 15.0, 29.0 - flap, 0.4, 0.0, MAT_HORN)
+            b.ball(34.0, 23.0, 2.0, 8.0, 11.0, 7.0, MAT_DEVIL)
+            b.limbs(29.0, 30.0, 2.8, 26.0, 42.0, 1.0, 2.0, MAT_DEVIL)
+            b.ball(34.0, 32.0, 6.0, 6.0, 6.5, 6.0, MAT_DEVIL)
+            b.limbs(30.0, 29.0, 1.8, 25.0, 21.0, 0.4, 11.0, MAT_BONE)
+            b.balls(31.6, 32.0, 11.5, 1.5, 1.2, 1.5, MAT_LAVA)
+            b.ball(34.0, 36.0, 10.0, 2.8, 1.4 + p, 1.5, MAT_BLACK)
+            b.limbs(29.0, 14.0, 1.0, 22.0, 18.0, 0.8, 8.0, MAT_CHROME)
+            b.cable(34.0, 12.0, 34.0, 26.0, 0.0, 1.0, 9.0, MAT_CABLE)
+            for i in 0..4u32 { b.limb(31.4, 14.5 + i.to_f32() * 2.8, 0.6, 36.6, 14.5 + i.to_f32() * 2.8, 0.6, 10.0, MAT_CHROME) }
+            b.limb(34.0, 29.0, 0.5, 34.0, 33.0, 0.5, 12.0, MAT_PINK)
+            b.limbs(26.0, 41.0, 0.9, 23.0, 46.0, 0.2, 3.0, MAT_BONE)
+            b.finish(OUTLINE)
+        }
+        9 => {
+            let b = Bake.body(44, 44, 20)
+            b.ball(22.0, 19.0, 0.0, 12.5, 12.0, 11.0, MAT_BONE)
+            b.plate(22.0, 25.0, 8.0, 22.0, 35.0 + p * 2.0, 6.0, 2.0, 4.0, MAT_BONE)
+            b.balls(17.0, 20.0, 9.0, 3.8, 4.2, 4.0, MAT_BLACK)
+            b.balls(17.0, 20.5, 12.5, 1.7, 1.9, 2.0, MAT_LAVA)
+            b.ball(22.0, 26.0, 9.0, 1.6, 2.4, 3.0, MAT_BLACK)
+            b.ball(22.0, 32.0 + p, 6.0, 6.0, 1.2 + p * 1.6, 3.0, MAT_BLACK)
+            for i in 0..4u32 { b.limb(17.5 + i.to_f32() * 3.0, 29.0, 1.1, 17.5 + i.to_f32() * 3.0, 32.0, 0.6, 9.0, MAT_BONE) }
+            b.growths(27.0, 12.0, 5.0, 4.0, 8.0, 5, 2.5, MAT_GORE)
+            b.plate(15.0, 9.0, 3.4, 18.0, 17.0, 3.8, 10.4, 1.0, MAT_CHROME)
+            b.ball(17.0, 20.0, 11.0, 3.6, 3.6, 2.0, MAT_CHROME)
+            b.ball(17.0, 20.0, 13.0, 1.8, 1.8, 2.0, MAT_PINK)
+            b.cable(12.0, 14.0, 13.0, 31.0, 0.0, 0.7, 10.0, MAT_CABLE)
+            b.limb(31.0, 10.0, 0.4, 26.0, 18.0, 0.4, 11.0, MAT_BLACK)
+            b.finish(OUTLINE)
+        }
+        10 => {
+            let b = Bake.body(80, 76, 21)
+            b.balls(17.0, 30.0, 0.0, 12.0, 11.0, 10.0, MAT_DEVIL)
+            b.limbs(15.0, 34.0, 6.0, 12.0, 55.0, 4.5, 2.0, MAT_DEVIL)
+            for i in 0..3u32 { b.limbs(9.0 + i.to_f32() * 3.0, 56.0, 1.7, 8.0 + i.to_f32() * 3.6, 66.0, 0.3, 5.0, MAT_BONE) }
+            b.ball(40.0, 32.0, 0.0, 19.0, 20.0, 12.0, MAT_DEVIL)
+            b.balls(33.0, 30.0, 8.0, 7.0, 6.0, 5.0, MAT_DEVIL)
+            // The chest hangs open
+            b.ball(40.0, 42.0, 9.0, 7.0, 9.0, 4.0, MAT_GORE)
+            for i in 0..3u32 { b.limbs(31.0, 37.0 + i.to_f32() * 5.0, 1.6, 39.0, 39.0 + i.to_f32() * 5.0, 0.7, 13.0, MAT_BONE) }
+            b.ball(40.0, 24.0, 12.0, 9.0, 10.0, 8.0, MAT_DEVIL)
+            b.limbs(33.0, 19.0, 3.4, 23.0, 13.0, 2.6, 18.0, MAT_HORN)
+            b.limbs(23.0, 13.0, 2.6, 25.0, 2.0, 0.5, 18.0, MAT_HORN)
+            b.balls(36.0, 24.0, 20.0, 2.0, 1.4, 2.0, MAT_LAVA)
+            b.ball(40.0, 30.0, 18.0, 4.5, 1.6 + p * 1.6, 2.0, MAT_BLACK)
+            b.limbs(37.0, 28.5, 0.9, 37.0, 32.0, 0.2, 21.0, MAT_BONE)
+            b.plate(12.0, 24.0, 6.0, 22.0, 30.0, 7.0, 9.0, 1.6, MAT_CHROME)
+            b.limb(9.0, 27.0, 0.6, 21.0, 34.0, 0.6, 11.6, MAT_PINK)
+            b.cables(24.0, 24.0, 33.0, 40.0, 5.0, 1.0, 12.0, MAT_CABLE)
+            b.cable(64.0, 38.0, 67.0, 54.0, 3.0, 1.0, 8.0, MAT_CHROME)
+            b.ball(44.0, 24.0, 20.0, 3.0, 2.6, 2.4, MAT_CHROME)
+            b.ball(44.0, 24.0, 22.0, 1.5, 1.4, 2.0, MAT_PINK)
+            b.limbs(29.0, 14.4, 2.9, 26.8, 13.6, 2.9, 18.4, MAT_CHROME)
+            b.ball(40.0, 42.0, 11.0, 3.6 + p, 4.4 + p, 3.0, MAT_TANK)
+            b.finish(OUTLINE)
+        }
+        11 => {
+            let b = Bake.body(72, 72, 22)
+            b.limbs(30.0, 20.0, 3.0, 10.0, 6.0, 1.0, 0.0, MAT_GORE)
+            b.limbs(26.0, 44.0, 3.0, 8.0, 60.0 + p * 4.0, 0.8, 0.0, MAT_GORE)
+            b.ball(36.0, 36.0, 0.0, 21.0 + p, 25.0, 15.0, MAT_FLESH)
+            b.growths(36.0, 36.0, 17.0, 20.0, 9.0, 15, 4.0, MAT_GORE)
+            b.ball(36.0, 38.0, 14.0, 9.0 + p * 1.6, 10.0 + p * 1.6, 7.0, MAT_GORE)
+            for i in 0..4u32 { b.limbs(18.0, 22.0 + i.to_f32() * 9.0, 2.0, 32.0, 25.0 + i.to_f32() * 8.0, 0.8, 18.0, MAT_BONE) }
+            b.limb(26.0, 13.0, 2.4, 46.0, 13.0, 2.4, 9.0, MAT_CHROME)
+            b.limb(28.0, 60.0, 2.4, 44.0, 60.0, 2.4, 9.0, MAT_CHROME)
+            b.cables(20.0, 16.0, 16.0, 52.0, 0.0, 1.2, 13.0, MAT_CABLE)
+            b.cables(23.0, 15.0, 20.0, 55.0, 0.0, 0.8, 14.0, MAT_PINK)
+            b.ball(36.0, 38.0, 19.0, 5.0 + p * 1.5, 6.0 + p * 1.5, 4.0, MAT_TANK)
+            b.finish(OUTLINE)
+        }
+        12 => bake_stalker(f)
+        13 => bake_spider(p)
+        14 => bake_warlord(p, f)
+        15 => bake_rider(p)
+        16 => bake_bomber(p)
+        17 => bake_zombie(f)
+        18 => bake_mosquito(f)
+        19 => bake_warden(p, f >= 2)
+        20 => bake_gullet(p, f)
+        21 => bake_bog_mother(p, f >= 2)
+        22 => bake_iron_eye(p, f >= 2)
+        23 => bake_general(p, f >= 2)
+        _ => bake_red_king(p, f)
+    }
+}
+
+/// A police walker, two storeys of it, seen from above in mid-stride.
+priv fn bake_stalker(f: u64) -> Sprite {
+    let b = Bake.body(64, 68, 23)
+    b.rim = 0x2080FF
+    let stride = std.f32.sin(f.to_f32() * 1.571) * 8.0
+    // Feet with splayed toes, and the legs above them
+    for side in 0..2u32 {
+        let d: f32 = if side == 0 { -1.0 } else { 1.0 }
+        let x = 32.0 + d * 15.0
+        let y = 36.0 + d * stride
+        b.plate(x, y - 8.0, 5.4, x, y + 8.0, 6.4, -9.0, 2.0, MAT_GUNMETAL)
+        for t in 0..3i32 { b.limb(x + (t - 1).to_f32() * 4.0, y + 7.0, 1.8, x + (t - 1).to_f32() * 5.6, y + 13.0, 1.0, -8.0, MAT_CHROME) }
+        b.limb(x, y, 3.4, 32.0 + d * 9.0, 31.0, 4.4, -4.0, MAT_FOE_HULL)
+        b.limb(x - 1.4, y, 0.7, 32.0 + d * 8.0, 32.0, 0.7, 0.6, MAT_CABLE)
+    }
+    // Hips, slab chest and shoulder boxes
+    b.plate(20.0, 30.0, 8.0, 44.0, 30.0, 8.0, 2.0, 3.0, MAT_GUNMETAL)
+    b.plate(32.0, 15.0, 13.0, 32.0, 44.0, 9.0, 5.0, 5.0, MAT_FOE_HULL)
+    b.plates(15.0, 19.0, 6.4, 15.0, 35.0, 5.4, 6.0, 3.0, MAT_MATTE)
+    b.plates(15.0, 21.0, 5.0, 15.0, 26.0, 5.0, 9.4, 0.8, MAT_HAZARD)
+    // Cannons, three barrels each
+    for i in 0..3i32 { b.limbs(12.0 + i.to_f32() * 2.8, 33.0, 1.2, 12.0 + i.to_f32() * 2.8, 54.0, 1.1, 7.0, MAT_CHROME) }
+    b.limbs(11.0, 45.0, 0.9, 19.0, 45.0, 0.9, 8.6, MAT_MATTE)
+    // The face: one long visor
+    b.plate(32.0, 32.0, 8.4, 32.0, 47.0, 6.0, 10.0, 3.0, MAT_MATTE)
+    b.limb(26.6, 42.0, 1.5, 37.4, 42.0, 1.5, 13.0, MAT_CYAN)
+    b.limbs(27.0, 20.0, 0.6, 27.0, 30.0, 0.6, 10.4, MAT_PINK)
+    b.cables(22.0, 24.0, 26.0, 38.0, 4.0, 0.9, 9.0, MAT_CABLE)
+    b.limb(40.0, 18.0, 0.5, 46.0, 5.0, 0.3, 9.0, MAT_CHROME)
+    b.limb(37.0, 17.0, 0.5, 40.0, 3.0, 0.3, 9.0, MAT_CHROME)
+    b.finish(OUTLINE)
+}
+
+/// The body of a spider tank. draw.blood adds the six legs, which really walk.
+priv fn bake_spider(p: f32) -> Sprite {
+    let b = Bake.body(48, 52, 24)
+    b.rim = 0xC020FF
+    b.ball(24.0, 19.0, 0.0, 14.0, 13.0, 11.0, MAT_GUNMETAL)
+    b.plate(24.0, 8.0, 5.0, 24.0, 30.0, 9.0, 8.0, 3.0, MAT_MATTE)
+    for i in 0..3u32 { b.limbs(16.0 - i.to_f32(), 13.0 + i.to_f32() * 4.4, 0.7, 22.0, 11.0 + i.to_f32() * 4.4, 0.7, 11.0, MAT_PINK) }
+    b.ball(24.0, 33.0, 2.0, 9.0, 8.0, 8.0, MAT_FOE_HULL)
+    // Too many eyes
+    b.balls(19.6, 36.0, 8.0, 1.9, 1.7, 2.0, MAT_PINK)
+    b.balls(22.0, 33.0, 9.4, 1.2, 1.1, 1.6, MAT_PINK)
+    b.balls(16.8, 33.4, 6.6, 1.0, 1.0, 1.4, MAT_PINK)
+    b.limb(24.0, 34.0, 2.4, 24.0, 47.0, 1.8, 9.0, MAT_CHROME)
+    b.ball(24.0, 47.6, 9.0, 1.5 + p * 0.6, 1.5 + p * 0.6, 2.0, MAT_AMBER)
+    b.cables(15.0, 20.0, 18.0, 32.0, 4.0, 0.9, 7.0, MAT_CABLE)
+    b.growths(24.0, 17.0, 9.0, 7.0, 7.0, 5, 1.8, MAT_GORE)
+    b.finish(OUTLINE)
+}
+
+/// A warlord of the foundry: a knight's armour with a furnace in it, an iron crown and an axe with a lit edge.
+priv fn bake_warlord(p: f32, f: u64) -> Sprite {
+    let b = Bake.body(104, 92, 25)
+    b.rim = 0xB020FF
+    let swing = std.f32.sin(f.to_f32() * 1.571) * 4.0
+    // Jump jets and cloak of cable
+    b.plates(42.0, 10.0, 6.0, 40.0, 26.0, 7.0, -2.0, 3.0, MAT_GUNMETAL)
+    b.balls(41.0, 9.0, 0.0, 3.0, 2.4, 3.0, MAT_LAVA)
+    for i in 0..4u32 { b.cables(44.0 - i.to_f32() * 4.0, 24.0, 34.0 - i.to_f32() * 6.0, 8.0 + i.to_f32() * 2.0, 4.0, 1.4, -4.0, MAT_CABLE) }
+    // Arms and gauntlets
+    b.limbs(26.0, 40.0, 7.0, 17.0, 60.0 + swing, 5.4, 1.0, MAT_GUNMETAL)
+    b.balls(17.0, 63.0 + swing, 3.0, 6.6, 6.0, 6.0, MAT_MATTE)
+    // Pauldrons with spikes
+    b.balls(25.0, 34.0, 4.0, 15.0, 13.0, 12.0, MAT_MATTE)
+    for i in 0..4u32 {
+        let a = 2.6 + i.to_f32() * 0.5
+        b.limbs(25.0 + std.f32.cos(a) * 10.0, 34.0 + std.f32.sin(a) * 9.0, 2.6, 25.0 + std.f32.cos(a) * 21.0, 34.0 + std.f32.sin(a) * 19.0, 0.3, 9.0, MAT_HORN)
+    }
+    b.limbs(17.0, 40.0, 0.9, 34.0, 41.0, 0.9, 14.0, MAT_PINK)
+    // Breastplate, and the furnace behind its bars
+    b.plate(52.0, 24.0, 17.0, 52.0, 66.0, 11.0, 4.0, 7.0, MAT_MATTE)
+    b.ball(52.0, 49.0, 9.0, 8.0, 9.0, 4.0, MAT_LAVA)
+    for i in 0..4u32 { b.limb(45.0 + i.to_f32() * 4.6, 41.0, 0.9, 45.0 + i.to_f32() * 4.6, 58.0, 0.9, 14.0, MAT_BLACK) }
+    // Helm, crown, and a slit that burns
+    b.ball(52.0, 31.0, 13.0, 10.0, 11.0, 9.0, MAT_GUNMETAL)
+    b.plate(52.0, 33.0, 3.0, 52.0, 46.0, 1.4, 21.0, 2.0, MAT_MATTE)
+    for i in 0..5u32 { b.limb(43.0 + i.to_f32() * 4.5, 24.0, 1.7, 41.0 + i.to_f32() * 5.5, 11.0 + std.f32.abs(i.to_f32() - 2.0) * 2.0, 0.3, 19.0, MAT_CHROME) }
+    b.limbs(44.6, 34.0, 1.2, 50.0, 36.4, 1.2, 21.0, MAT_PINK)
+    // The axe
+    b.limb(88.0, 88.0, 1.7, 86.0, 40.0 + swing, 1.7, 8.0, MAT_CABLE)
+    b.plate(88.0, 72.0 + swing * 0.5, 4.0, 101.0, 74.0 + swing * 0.5, 12.0, 9.0, 2.0, MAT_CHROME)
+    b.limb(101.0, 62.5 + swing * 0.5, 1.2, 101.0, 85.0 + swing * 0.5, 1.2 + p * 0.5, 10.0, MAT_PINK)
+    b.finish(OUTLINE)
+}
+
+/// Boss 4. A walking tower: shoulders like city blocks, chimneys, and two black prongs that hold an eye
+/// which draw.blood keeps burning. In frames 2-3 the armour has split and shows what drives it.
+priv fn bake_iron_eye(p: f32, torn: bool, size: f32 = BODY) -> Sprite {
+    let b = Bake.scaled(232, 156, 33, 0, RES_F * size)
+    b.rim = scale_rgb(0xB020FF, 120)
+    // Chimneys and the spine behind
+    for i in 0..3u32 {
+        b.limbs(70.0 - i.to_f32() * 16.0, 30.0 + i.to_f32() * 5.0, 6.0, 66.0 - i.to_f32() * 18.0, 8.0 + i.to_f32() * 6.0, 5.0, 2.0, MAT_GUNMETAL)
+        b.balls(66.0 - i.to_f32() * 18.0, 7.0 + i.to_f32() * 6.0, 5.0, 3.6, 3.0, 3.0, MAT_LAVA)
+    }
+    // Shoulders: battlements, windows, spikes
+    b.plates(74.0, 62.0, 26.0, 20.0, 66.0, 22.0, 0.0, 7.0, MAT_MATTE)
+    for i in 0..6u32 { b.plates(26.0 + i.to_f32() * 9.0, 40.0 + (i % 2).to_f32() * 2.0, 3.0, 26.0 + i.to_f32() * 9.0, 50.0, 3.0, 7.0, 3.0, MAT_GUNMETAL) }
+    for i in 0..7u32 { for j in 0..3u32 { b.balls(24.0 + i.to_f32() * 6.6, 56.0 + j.to_f32() * 6.0, 6.6, 1.0, 1.6, 1.0, if (i * 3 + j) % 4 == 0 { MAT_CYAN } else { MAT_PINK }) } }
+    for i in 0..4u32 { b.limbs(14.0 + i.to_f32() * 5.0, 48.0 + i.to_f32() * 11.0, 4.0, -1.0 + i.to_f32() * 3.0, 40.0 + i.to_f32() * 15.0, 0.4, 4.0, MAT_HORN) }
+    // Sockets for arms that swing on their own. The title shows it with them folded
+    b.balls(30.0, 74.0, 4.0, 15.0, 15.0, 11.2, MAT_GUNMETAL)
+    b.balls(30.0, 74.0, 13.3, 6.3, 6.3, 6.0, MAT_BRASS)
+    b.plates(82.0, 112.0, 18.0, 74.0, 140.0, 12.0, 0.0, 7.0, MAT_GUNMETAL)
+    // Chest: a gate with teeth, and the slag behind it
+    b.plate(116.0, 50.0, 40.0, 116.0, 132.0, 20.0, 4.0, 9.0, MAT_FOE_HULL)
+    b.plate(116.0, 92.0, 21.0, 116.0, 120.0, 13.0, 12.0, 2.0, MAT_LAVA)
+    for i in 0..7u32 { b.limb(99.0 + i.to_f32() * 5.6, 88.0, 2.4, 99.0 + i.to_f32() * 5.6, 104.0, 0.4, 16.0, MAT_CHROME) }
+    for i in 0..6u32 { b.limb(102.0 + i.to_f32() * 5.6, 122.0, 2.4, 102.0 + i.to_f32() * 5.6, 107.0, 0.4, 16.0, MAT_CHROME) }
+    b.cables(78.0, 70.0, 98.0, 118.0, 12.0, 2.2, 10.0, MAT_CABLE)
+    b.cables(74.0, 74.0, 98.0, 124.0, 14.0, 1.4, 11.0, MAT_PINK)
+    // The prongs, and the dark between them where the eye burns
+    b.limbs(98.0, 74.0, 9.0, 84.0, 44.0, 7.0, 14.0, MAT_HORN)
+    b.limbs(84.0, 44.0, 7.0, 92.0, 6.0, 0.8, 14.0, MAT_HORN)
+    b.limbs(88.0, 52.0, 2.6, 74.0, 40.0, 0.4, 18.0, MAT_HORN)
+    b.ball(116.0, 48.0, 8.0, 27.0, 25.0, 6.0, MAT_BLACK)
+    b.limbs(86.0, 60.0, 1.0, 97.0, 77.0, 1.0, 24.0, MAT_PINK)
+    if torn {
+        b.growths(150.0, 88.0, 22.0, 24.0, 16.0, 24, 5.0, MAT_GORE)
+        b.growths(146.0, 84.0, 16.0, 18.0, 20.0, 12, 4.0, MAT_FLESH)
+        for i in 0..4u32 { b.limb(134.0 + i.to_f32() * 3.0, 72.0 + i.to_f32() * 9.0, 2.2, 158.0, 70.0 + i.to_f32() * 11.0, 0.8, 24.0, MAT_BONE) }
+        b.growths(60.0, 60.0, 18.0, 10.0, 8.0, 10, 4.0, MAT_GORE)
+        b.cable(60.0, 60.0, 98.0, 84.0, 9.0, 2.0, 18.0, MAT_GORE)
+    }
+    b.finish(0)
+}
+
+/// The drowned, wading with both arms out. Frames swing the arms and roll the head.
+priv fn bake_zombie(f: u64) -> Sprite {
+    let b = Bake.body(44, 48, 28)
+    b.rim = 0x30A0A0
+    let s = std.f32.sin(f.to_f32() * 1.571)
+    // Water stands round the waist
+    b.ball(22.0, 16.0, -6.0, 15.0, 10.0, 6.0, MAT_BOG)
+    b.growths(22.0, 14.0, 13.0, 7.0, -1.0, 7, 1.8, MAT_DROWNED)
+    b.plate(22.0, 11.0, 8.0, 22.0, 25.0, 9.0, 1.0, 5.0, MAT_COAT)
+    b.growths(24.0, 17.0, 5.0, 5.0, 4.6, 6, 2.2, MAT_GORE)
+    for i in 0..3u32 { b.limb(18.0, 14.0 + i.to_f32() * 3.2, 0.9, 25.0, 14.6 + i.to_f32() * 3.2, 0.7, 6.6, MAT_BONE) }
+    // One arm is mostly bone
+    b.limb(13.0, 21.0, 3.2, 9.0, 32.0 + s * 3.0, 2.4, 3.0, MAT_DROWNED)
+    b.limb(9.0, 32.0 + s * 3.0, 2.2, 13.0, 41.0 + s * 3.0, 1.6, 4.0, MAT_DROWNED)
+    b.limb(31.0, 21.0, 3.2, 35.0, 31.0 - s * 3.0, 2.2, 3.0, MAT_COAT)
+    b.limb(35.0, 31.0 - s * 3.0, 1.4, 31.0, 41.0 - s * 3.0, 1.0, 4.0, MAT_BONE)
+    for i in 0..3u32 {
+        b.limb(12.0 + i.to_f32() * 1.4, 41.0 + s * 3.0, 0.9, 11.0 + i.to_f32() * 2.4, 45.6 + s * 3.0, 0.4, 4.0, MAT_DROWNED)
+        b.limb(30.0 + i.to_f32() * 1.2, 41.0 - s * 3.0, 0.7, 28.4 + i.to_f32() * 2.4, 45.6 - s * 3.0, 0.3, 4.0, MAT_BONE)
+    }
+    let hx = 22.0 + s * 1.6
+    b.ball(hx, 26.0, 5.0, 6.6, 7.4, 6.4, MAT_DROWNED)
+    b.ball(hx, 31.0, 8.0, 3.6, 3.0, 3.0, MAT_BLACK)
+    for i in 0..4u32 { b.limb(hx - 2.4 + i.to_f32() * 1.6, 29.2, 0.6, hx - 2.4 + i.to_f32() * 1.6, 31.2, 0.3, 11.0, MAT_BONE) }
+    b.ball(hx - 2.8, 25.6, 9.6, 1.9, 1.9, 1.6, MAT_AMBER)
+    b.ball(hx + 2.8, 25.6, 9.6, 1.9, 1.9, 1.6, MAT_BLACK)
+    b.ball(hx + 2.0, 21.6, 9.0, 3.0, 2.4, 2.4, MAT_GORE)
+    for i in 0..5u32 { b.limb(hx - 4.0 + i.to_f32() * 2.0, 21.0, 0.7, hx - 6.0 + i.to_f32() * 2.8, 16.0, 0.4, 7.0, MAT_CABLE) }
+    b.finish(OUTLINE)
+}
+
+/// A mosquito the size of a car. Its belly shows what it has taken.
+priv fn bake_mosquito(f: u64) -> Sprite {
+    let b = Bake.body(60, 54, 29)
+    b.rim = 0xC02060
+    let up = if f % 2 == 0 { 0.0 } else { 5.0 }
+    for i in 0..2u32 {
+        let y = 14.0 + i.to_f32() * 5.0
+        b.plates(26.0, 21.0, 1.6, 4.0 + i.to_f32() * 4.0, y - up + i.to_f32() * 6.0, 4.2, 5.0, 0.6, MAT_GLASS)
+        b.limbs(26.0, 21.0, 0.8, 4.0 + i.to_f32() * 4.0, y - up + i.to_f32() * 6.0, 0.4, 6.6, MAT_CABLE)
+    }
+    for i in 0..3u32 {
+        b.limbs(27.0, 25.0 + i.to_f32() * 2.0, 1.1, 17.0 - i.to_f32() * 2.0, 27.0 + i.to_f32() * 5.0, 0.8, 1.0, MAT_BLACK)
+        b.limbs(17.0 - i.to_f32() * 2.0, 27.0 + i.to_f32() * 5.0, 0.8, 14.0 - i.to_f32(), 37.0 + i.to_f32() * 4.0, 0.4, 1.0, MAT_CABLE)
+    }
+    b.ball(30.0, 10.0, 0.0, 5.6, 10.0, 6.0, MAT_TANK)
+    for i in 0..4u32 { b.limb(25.4, 4.0 + i.to_f32() * 4.4, 0.7, 34.6, 4.0 + i.to_f32() * 4.4, 0.7, 5.4, MAT_BLACK) }
+    b.ball(30.0, 23.0, 2.0, 6.4, 6.6, 6.0, MAT_GUNMETAL)
+    b.growths(30.0, 21.0, 4.0, 4.0, 6.0, 5, 1.3, MAT_ROT)
+    b.ball(30.0, 32.0, 3.0, 4.6, 4.6, 4.4, MAT_BLACK)
+    b.balls(26.8, 33.0, 5.0, 3.0, 3.4, 3.0, MAT_PINK)
+    b.limb(30.0, 35.0, 1.5, 30.0, 52.0, 0.3, 5.0, MAT_CHROME)
+    b.limbs(28.6, 36.0, 0.5, 24.0, 44.0, 0.3, 5.0, MAT_CABLE)
+    b.finish(OUTLINE)
+}
+
+/// Boss 3, the Bog Mother: everyone who ever drowned here, grown together. A crown of dead branches, a
+/// curtain of hair, arms made of arms. In frames 2-3 her belly has split and they are climbing out.
+priv fn bake_bog_mother(p: f32, torn: bool) -> Sprite {
+    let b = Bake.body(226, 160, 35)
+    b.rim = scale_rgb(0x20A0A0, 120)
+    // The crown
+    for i in 0..5u32 {
+        let x = 98.0 - i.to_f32() * 11.0
+        let top = 8.0 + i.to_f32() * 7.0
+        b.limbs(102.0 - i.to_f32() * 5.0, 48.0, 4.0, x, top + 16.0, 2.6, 6.0, MAT_HORN)
+        b.limbs(x, top + 16.0, 2.6, x - 9.0, top, 0.5, 6.0, MAT_HORN)
+        b.limbs(x, top + 16.0, 2.0, x + 5.0, top - 3.0, 0.4, 6.0, MAT_HORN)
+    }
+    // Shoulders and belly of bodies: backs, heads, faces
+    b.balls(66.0, 80.0, 0.0, 36.0, 26.0, 20.0, MAT_DROWNED)
+    b.ball(113.0, 104.0, 4.0, 50.0, 44.0, 22.0, MAT_DROWNED)
+    b.growths(113.0, 104.0, 46.0, 36.0, 18.0, 46, 6.0, MAT_DROWNED)
+    b.growths(70.0, 78.0, 28.0, 18.0, 14.0, 20, 4.6, MAT_FLESH)
+    b.growths(156.0, 78.0, 28.0, 18.0, 14.0, 20, 4.6, MAT_FLESH)
+    for i in 0..13i32 {
+        let x = 74.0 + hash_unit(i, 1, 86) * 78.0
+        let y = 84.0 + hash_unit(i, 2, 86) * 48.0
+        b.ball(x, y, 21.0, 5.0, 6.0, 5.0, if i % 3 == 0 { MAT_BONE } else { MAT_SKIN })
+        b.ball(x - 1.8, y - 0.6, 25.0, 1.2, 1.4, 1.0, MAT_BLACK)
+        b.ball(x + 1.8, y - 0.6, 25.0, 1.2, 1.4, 1.0, MAT_BLACK)
+        b.ball(x, y + 2.8, 24.6, 1.6, 1.9 + p * 0.6, 1.0, MAT_BLACK)
+    }
+    // The dredger she drowned in is part of her now: hull plates, boilers, a winch, funnels that still smoke
+    b.plates(56.0, 58.0, 16.0, 46.0, 104.0, 18.0, 12.0, 6.0, MAT_FOE_HULL)
+    b.plates(50.0, 66.0, 10.0, 46.0, 92.0, 11.0, 18.0, 1.6, MAT_HAZARD)
+    b.plate(113.0, 128.0, 52.0, 113.0, 148.0, 30.0, 6.0, 9.0, MAT_GUNMETAL)
+    for i in 0..6u32 { b.limb(80.0 + i.to_f32() * 13.0, 134.0, 2.6, 82.0 + i.to_f32() * 12.4, 150.0, 1.8, 14.0, MAT_BRASS) }
+    b.balls(58.0, 70.0, 16.0, 10.0, 10.0, 8.0, MAT_BRASS)
+    b.balls(60.0, 122.0, 12.0, 10.0, 10.0, 8.0, MAT_BRASS)
+    for i in 0..3u32 {
+        b.limbs(74.0 - i.to_f32() * 12.0, 50.0, 6.0, 70.0 - i.to_f32() * 14.0, 22.0 + i.to_f32() * 5.0, 5.0, 8.0, MAT_GUNMETAL)
+        b.balls(70.0 - i.to_f32() * 14.0, 21.0 + i.to_f32() * 5.0, 12.0, 4.0, 3.4, 3.0, MAT_LAVA)
+    }
+    b.cables(62.0, 96.0, 90.0, 132.0, 8.0, 2.6, 24.0, MAT_CABLE)
+    b.growths(60.0, 104.0, 18.0, 16.0, 16.0, 10, 3.0, MAT_BOG)
+    // Head: long hair over a face that is mostly mouth
+    b.ball(113.0, 56.0, 14.0, 24.0, 28.0, 22.0, MAT_SKIN)
+    b.balls(103.0, 50.0, 32.0, 6.0, 7.0, 3.0, MAT_BLACK)
+    b.ball(113.0, 71.0, 32.0, 12.0, 9.0 + p * 2.0, 3.0, MAT_BLACK)
+    for i in 0..6u32 {
+        b.limb(104.0 + i.to_f32() * 3.6, 62.6, 1.5, 104.4 + i.to_f32() * 3.4, 69.0, 0.3, 36.0, MAT_BONE)
+        b.limb(105.0 + i.to_f32() * 3.2, 80.0 + p * 2.0, 1.4, 105.4 + i.to_f32() * 3.0, 74.0 + p * 2.0, 0.3, 36.0, MAT_BONE)
+    }
+    for i in 0..9u32 { b.cables(108.0 - i.to_f32() * 2.4, 32.0 + i.to_f32() * 1.4, 88.0 - i.to_f32() * 3.0, 92.0 + (i % 4).to_f32() * 9.0, 0.0, 1.7, 35.0 - i.to_f32(), MAT_CABLE) }
+    b.growths(113.0, 34.0, 20.0, 5.0, 32.0, 10, 2.6, MAT_BOG)
+    if torn {
+        b.ball(113.0, 114.0, 24.0, 28.0, 25.0, 5.0, MAT_BLACK)
+        b.growths(113.0, 114.0, 27.0, 24.0, 25.0, 24, 3.6, MAT_GORE)
+        b.ball(113.0, 114.0, 27.0, 17.0, 16.0, 4.0, MAT_BLACK)
+        for i in 0..5u32 {
+            let a = 0.5 + i.to_f32() * 0.55
+            b.limb(113.0, 112.0, 2.6, 113.0 + std.f32.cos(a) * 26.0, 112.0 + std.f32.sin(a) * (26.0 + p * 4.0), 1.6, 32.0, MAT_DROWNED)
+            b.ball(113.0 + std.f32.cos(a) * 28.0, 112.0 + std.f32.sin(a) * (28.0 + p * 4.0), 32.0, 3.0, 3.0, 2.0, MAT_BONE)
+        }
+        b.ball(113.0, 108.0, 30.0, 6.0, 7.0, 5.0, MAT_SKIN)
+        b.balls(110.8, 107.0, 35.0, 1.4, 1.6, 1.0, MAT_AMBER)
+    }
+    b.finish(0)
+}
+
+/// A dead man on a live bomb, and pleased about it.
+priv fn bake_rider(p: f32) -> Sprite {
+    let b = Bake.body(40, 62, 26)
+    b.rim = 0x60C0FF
+    // The bomb, nose down
+    b.plates(15.0, 13.0, 2.2, 7.0, 5.0, 4.0, 1.0, 1.2, MAT_GUNMETAL)
+    b.limb(20.0, 14.0, 6.0, 20.0, 40.0, 9.0, 0.0, MAT_FOE_HULL)
+    b.ball(20.0, 45.0, 0.0, 9.0, 12.0, 9.0, MAT_FOE_HULL)
+    b.limb(12.4, 41.0, 1.0, 27.6, 41.0, 1.0, 7.6, MAT_HAZARD)
+    b.limb(13.0, 44.0, 0.9, 27.0, 44.0, 0.9, 7.6, MAT_HAZARD)
+    b.ball(20.0, 56.0, 3.0, 2.4, 2.4, 3.0, MAT_AMBER)
+    // Its rider: greatcoat, gas mask, one arm in the air
+    b.limbs(14.0, 24.0, 2.4, 9.0, 35.0, 2.0, 7.0, MAT_COAT)
+    b.plate(20.0, 14.0, 5.0, 20.0, 29.0, 6.4, 8.0, 3.0, MAT_COAT)
+    b.limb(15.0, 20.0, 2.0, 6.0, 12.0 - p * 5.0, 1.5, 11.0, MAT_COAT)
+    b.ball(5.4, 10.6 - p * 5.0, 11.0, 2.0, 2.0, 2.0, MAT_BONE)
+    b.limb(25.0, 21.0, 2.0, 24.0, 32.0, 1.5, 11.0, MAT_COAT)
+    b.ball(20.0, 20.0, 12.0, 5.2, 5.4, 5.0, MAT_COAT)
+    b.ball(20.0, 22.6, 14.0, 4.2, 4.4, 4.0, MAT_BLACK)
+    b.balls(17.8, 22.4, 17.0, 1.5, 1.5, 1.6, MAT_AMBER)
+    b.ball(20.0, 26.4, 16.0, 1.9, 1.9, 2.4, MAT_CHROME)
+    b.growths(20.0, 14.0, 6.0, 4.0, 12.0, 5, 1.4, MAT_SNOW)
+    b.finish(OUTLINE)
+}
+
+/// A flying wing with its bomb bay open. Frost on the wings, hazard paint, eight engines.
+priv fn bake_bomber(p: f32) -> Sprite {
+    let b = Bake.body(116, 62, 27)
+    b.rim = 0x60C0FF
+    b.plates(52.0, 26.0, 13.0, 6.0, 13.0, 5.0, 0.0, 3.0, MAT_MATTE)
+    b.plate(58.0, 6.0, 9.0, 58.0, 52.0, 7.0, 2.0, 5.0, MAT_GUNMETAL)
+    for i in 0..4u32 {
+        let x = 44.0 - i.to_f32() * 9.0
+        let y = 15.0 - i.to_f32() * 2.4
+        b.limbs(x, y, 2.6, x, y + 13.0, 2.0, 3.0, MAT_GUNMETAL)
+        b.balls(x, y - 2.0, 3.0, 1.8 + p * 0.5, 2.4, 2.0, MAT_THRUST)
+    }
+    b.plate(58.0, 20.0, 5.4, 58.0, 40.0, 5.4, 7.0, 1.0, MAT_BLACK)
+    for i in 0..2u32 { for j in 0..3u32 { b.ball(55.6 + i.to_f32() * 4.8, 23.0 + j.to_f32() * 7.0, 7.0, 1.9, 3.0, 2.4, MAT_AMBER) } }
+    b.plates(50.0, 18.0, 1.4, 50.0, 42.0, 1.4, 7.0, 1.4, MAT_HAZARD)
+    b.ball(58.0, 49.0, 5.0, 3.6, 5.0, 4.0, MAT_GLASS)
+    b.limbs(14.0, 18.0, 0.6, 44.0, 30.0, 0.6, 3.6, MAT_PINK)
+    b.growths(28.0, 16.0, 16.0, 4.0, 1.6, 16, 2.2, MAT_SNOW)
+    b.growths(90.0, 18.0, 14.0, 4.0, 1.6, 14, 2.2, MAT_SNOW)
+    b.limbs(4.0, 8.0, 0.8, 5.0, 22.0, 0.8, 3.0, MAT_CHROME)
+    b.finish(OUTLINE)
+}
+
+/// Boss 5, General Winter: an officer the size of a battleship. Cap, gas mask, shoulders of ice, a rack of
+/// missiles on each, and medals. In frames 2-3 the coat is open and the reactor that keeps him cold shows.
+priv fn bake_general(p: f32, torn: bool) -> Sprite {
+    let b = Bake.body(224, 160, 34)
+    b.rim = scale_rgb(0x40B0FF, 120)
+    // The coat
+    b.plate(112.0, 58.0, 46.0, 112.0, 124.0, 34.0, 0.0, 8.0, MAT_COAT)
+    // Under the coat he is all machine: a turning ring, hips, rams, and tails of the coat that hang free
+    b.ball(112.0, 124.0, 0.0, 33.0, 15.0, 12.0, MAT_GUNMETAL)
+    for i in 0..9u32 { b.ball(84.0 + i.to_f32() * 7.0, 127.0 + std.f32.sin(i.to_f32() * 0.39) * 6.0, 9.0, 2.2, 2.2, 2.2, MAT_BRASS) }
+    b.plate(112.0, 126.0, 34.0, 112.0, 148.0, 22.0, 0.0, 9.0, MAT_GUNMETAL)
+    b.plate(112.0, 134.0, 9.0, 112.0, 146.0, 7.0, 9.0, 1.6, MAT_HAZARD)
+    b.balls(85.0, 143.0, 4.0, 12.0, 12.0, 9.0, MAT_GUNMETAL)
+    b.balls(85.0, 143.0, 11.4, 5.0, 5.0, 4.8, MAT_BRASS)
+    b.plates(76.0, 104.0, 10.0, 62.0, 140.0, 6.0, 2.0, 4.0, MAT_COAT)
+    // Missile racks behind the shoulders
+    for i in 0..4u32 {
+        let x = 30.0 + i.to_f32() * 13.0
+        b.plates(x, 12.0 + i.to_f32() * 2.0, 5.6, x, 44.0, 5.6, 4.0, 2.4, MAT_GUNMETAL)
+        b.balls(x, 13.0 + i.to_f32() * 2.0, 6.0, 4.0, 4.0, 6.0, MAT_FOE_HULL)
+        b.balls(x, 12.0 + i.to_f32() * 2.0, 10.0, 1.6, 1.6, 3.0, MAT_AMBER)
+    }
+    // Shoulders: epaulettes under a glacier
+    b.balls(48.0, 62.0, 2.0, 32.0, 21.0, 18.0, MAT_COAT)
+    b.plates(66.0, 54.0, 8.0, 26.0, 60.0, 11.0, 18.0, 3.0, MAT_BRASS)
+    for i in 0..9u32 { b.limbs(24.0 + i.to_f32() * 4.6, 70.0, 1.2, 23.0 + i.to_f32() * 4.6, 82.0 + (i % 3).to_f32() * 2.0, 0.8, 16.0, MAT_BRASS) }
+    b.growths(44.0, 48.0, 27.0, 9.0, 18.0, 26, 6.0, MAT_SNOW)
+    b.growths(180.0, 48.0, 27.0, 9.0, 18.0, 26, 6.0, MAT_SNOW)
+    for i in 0..6u32 { b.limbs(20.0 + i.to_f32() * 9.0, 74.0, 3.0, 19.0 + i.to_f32() * 9.0, 90.0 + (i * 7 % 5).to_f32() * 4.0, 0.4, 12.0, MAT_ICE) }
+    b.balls(38.0, 80.0, 6.0, 14.0, 14.0, 10.5, MAT_GUNMETAL)
+    b.balls(38.0, 80.0, 14.7, 5.9, 5.9, 5.6, MAT_BRASS)
+    // Sash, buttons, and medals for every city
+    b.limb(76.0, 74.0, 4.0, 140.0, 136.0, 4.0, 9.0, MAT_GORE)
+    for i in 0..5u32 { b.balls(103.0, 84.0 + i.to_f32() * 13.0, 10.0, 2.2, 2.2, 3.0, MAT_BRASS) }
+    for i in 0..4u32 { for j in 0..2u32 {
+        b.plate(127.0 + i.to_f32() * 8.0, 82.0 + j.to_f32() * 13.0, 2.4, 127.0 + i.to_f32() * 8.0, 87.0 + j.to_f32() * 13.0, 2.4, 10.0, 1.0, if (i + j) % 2 == 0 { MAT_PINK } else { MAT_CYAN })
+        b.ball(127.0 + i.to_f32() * 8.0, 90.0 + j.to_f32() * 13.0, 10.0, 2.8, 2.8, 2.4, MAT_BRASS)
+    } }
+    // Head: a mask with two lamps for eyes and a trunk of hose
+    b.ball(112.0, 54.0, 14.0, 25.0, 27.0, 18.0, MAT_COAT)
+    b.ball(112.0, 60.0, 22.0, 20.0, 21.0, 15.0, MAT_MATTE)
+    b.balls(102.0, 56.0, 33.0, 8.0, 8.0, 6.0, MAT_CHROME)
+    b.balls(102.0, 56.0, 37.0, 6.0, 6.0, 4.0, MAT_BLACK)
+    b.ball(112.0, 74.0, 32.0, 8.4, 8.4, 8.0, MAT_GUNMETAL)
+    b.ball(112.0, 75.0, 38.0, 5.6, 5.6, 4.0, MAT_CHROME)
+    for i in 0..3u32 { b.limb(108.0, 72.0 + i.to_f32() * 3.0, 0.6, 116.0, 72.0 + i.to_f32() * 3.0, 0.6, 42.0, MAT_BLACK) }
+    b.cable(104.0, 80.0, 76.0, 112.0, 14.0, 3.4, 26.0, MAT_CABLE)
+    b.cable(120.0, 80.0, 148.0, 116.0, 14.0, 3.4, 26.0, MAT_CABLE)
+    // The cap: peak, band, a skull on it, snow on top
+    b.plate(112.0, 26.0, 30.0, 112.0, 43.0, 24.0, 30.0, 4.0, MAT_COAT)
+    b.limb(90.0, 42.0, 2.6, 134.0, 42.0, 2.6, 36.0, MAT_GORE)
+    b.plate(112.0, 42.0, 23.0, 112.0, 50.0, 17.0, 37.0, 2.0, MAT_BLACK)
+    b.ball(112.0, 34.0, 36.0, 5.0, 5.0, 4.0, MAT_BONE)
+    b.balls(110.2, 34.4, 40.0, 1.2, 1.4, 1.0, MAT_BLACK)
+    b.limbs(108.0, 37.0, 0.9, 98.0, 32.0, 0.6, 37.0, MAT_BRASS)
+    b.growths(112.0, 25.0, 24.0, 3.0, 33.0, 16, 3.6, MAT_SNOW)
+    if torn {
+        // The coat is blown open on a core of blue fire and frozen meat
+        b.ball(108.0, 112.0, 6.0, 24.0, 24.0, 8.0, MAT_BLACK)
+        b.ball(108.0, 112.0, 12.0, 14.0 + p * 2.0, 14.0 + p * 2.0, 8.0, MAT_THRUST)
+        for i in 0..5u32 { b.limbs(108.0 - 22.0, 98.0 + i.to_f32() * 7.0, 2.4, 104.0, 100.0 + i.to_f32() * 6.6, 1.0, 18.0, MAT_BONE) }
+        b.growths(84.0, 112.0, 10.0, 24.0, 14.0, 18, 4.4, MAT_GORE)
+        b.growths(160.0, 60.0, 20.0, 14.0, 20.0, 18, 5.0, MAT_GORE)
+        b.growths(120.0, 90.0, 24.0, 6.0, 16.0, 12, 3.6, MAT_ICE)
+    }
+    b.finish(0)
+}
+
+/// Boss 1. Frames 0-1 are sealed armour; frames 2-3 are torn open on the pilot, who has grown.
+priv fn bake_warden(p: f32, open: bool) -> Sprite {
+    let b = Bake.body(176, 112, 30)
+    b.rim = 0x701838
+    b.plates(84.0, 46.0, 24.0, 26.0, 40.0, 16.0, 0.0, 4.0, MAT_FOE_HULL)
+    // Stubs that carry the engines and the guns, which move by themselves
+    b.plates(40.0, 34.0, 10.0, 20.0, 40.0, 8.0, 4.0, 4.0, MAT_GUNMETAL)
+    b.balls(42.0, 60.0, 4.0, 9.0, 9.0, 6.8, MAT_GUNMETAL)
+    b.balls(42.0, 60.0, 9.6, 3.8, 3.8, 3.6, MAT_BRASS)
+    b.plate(88.0, 6.0, 20.0, 88.0, 60.0, 30.0, 3.0, 8.0, MAT_GUNMETAL)
+    b.plate(88.0, 59.0, 30.0, 88.0, 100.0, 9.0, 3.0, 8.0, MAT_FOE_HULL)
+    b.plates(66.0, 14.0, 4.0, 62.0, 50.0, 5.0, 10.0, 2.0, MAT_BRASS)
+    b.balls(52.0, 44.0, 6.0, 7.0, 7.0, 6.0, MAT_BRASS)
+    b.balls(52.0, 44.0, 9.0, 4.0, 4.0, 5.0, MAT_LAVA)
+    // Neon piping, vents, cable looms, gun ports and a light bar
+    b.limbs(34.0, 28.0, 0.8, 62.0, 34.0, 0.8, 5.0, MAT_PINK)
+    b.limbs(36.0, 54.0, 0.8, 58.0, 60.0, 0.8, 5.0, MAT_CYAN)
+    for i in 0..5u32 { b.limbs(40.0 + i.to_f32() * 3.4, 37.0, 1.0, 40.0 + i.to_f32() * 3.4, 50.0, 1.0, 4.4, MAT_BLACK) }
+    b.cables(38.0, 60.0, 64.0, 76.0, 9.0, 1.6, 7.0, MAT_CABLE)
+    b.cables(36.0, 57.0, 64.0, 70.0, 11.0, 1.1, 8.0, MAT_CABLE)
+    b.cables(40.0, 64.0, 66.0, 82.0, 6.0, 1.0, 8.0, MAT_PINK)
+    b.plate(88.0, 11.0, 12.0, 88.0, 22.0, 15.0, 11.0, 2.0, MAT_MATTE)
+    b.limbs(70.0, 8.0, 0.6, 58.0, 0.6, 0.4, 8.0, MAT_CHROME)
+    if open {
+        b.ball(88.0, 58.0, 8.0, 27.0, 27.0, 8.0, MAT_GORE)
+        b.growths(88.0, 58.0, 26.0, 26.0, 12.0, 26, 4.5 + p, MAT_FLESH)
+        for i in 0..7u32 {
+            let a = i.to_f32() * 0.898
+            let c = std.f32.cos(a)
+            let s = std.f32.sin(a)
+            b.limb(88.0 + c * 29.0, 58.0 + s * 29.0, 3.4, 88.0 + c * 19.0, 58.0 + s * 19.0, 0.6, 20.0, MAT_BONE)
+        }
+        for i in 0..9u32 {
+            let a = i.to_f32() * 0.7 + 0.3
+            b.cable(88.0 + std.f32.cos(a) * 20.0, 58.0 + std.f32.sin(a) * 20.0, 88.0 + std.f32.cos(a) * 46.0, 60.0 + std.f32.sin(a) * 34.0, 5.0, 1.1, 15.0, if i % 3 == 0 { MAT_CABLE } else { MAT_GORE })
+        }
+        b.growths(50.0, 40.0, 20.0, 12.0, 6.0, 8, 4.0, MAT_GORE)
+        b.growths(128.0, 46.0, 18.0, 12.0, 6.0, 8, 4.0, MAT_GORE)
+    } else {
+        b.plate(88.0, 32.0, 14.0, 88.0, 86.0, 10.0, 12.0, 4.0, MAT_FOE_HULL)
+        b.plate(88.0, 34.0, 1.0, 88.0, 84.0, 1.0, 18.0, 1.0, MAT_BLACK)
+        b.balls(80.0, 48.0, 14.0, 2.6, 2.6, 4.0, MAT_LAVA)
+        b.balls(82.0, 70.0, 14.0, 2.0, 2.0, 4.0, MAT_LAVA)
+    }
+    b.finish(0)
+}
+
+/// Boss 2. A throat with teeth all the way down. The frame sets how far it gapes.
+priv fn bake_gullet(p: f32, f: u64) -> Sprite {
+    let b = Bake.body(168, 136, 31)
+    b.rim = 0x701838
+    let gape = 14.0 + f.to_f32() * 7.0
+    b.ball(84.0, 62.0, 0.0, 66.0, 50.0, 22.0, MAT_FLESH)
+    b.growths(84.0, 60.0, 60.0, 44.0, 14.0, 60, 7.0, MAT_FLESH)
+    b.growths(84.0, 50.0, 62.0, 40.0, 13.0, 34, 5.0, MAT_GORE)
+    b.balls(30.0, 40.0, 10.0, 15.0, 13.0, 14.0, MAT_FLESH)
+    b.growths(84.0, 20.0, 40.0, 8.0, 20.0, 12, 4.0, MAT_ROT)
+    b.growths(84.0, 60.0, 62.0, 44.0, 19.0, 50, 1.6, MAT_ROT)
+    for i in 0..4u32 {
+        let x = 34.0 + i.to_f32() * 9.0
+        b.limbs(x, 26.0 - i.to_f32() * 3.0, 3.4, x - 5.0, 8.0 - i.to_f32() * 2.0, 3.0, 14.0, MAT_CHROME)
+        b.limbs(x - 1.6, 18.0 - i.to_f32() * 3.0, 4.0, x - 2.6, 15.0 - i.to_f32() * 3.0, 4.0, 14.0, MAT_GUNMETAL)
+    }
+    b.cables(22.0, 52.0, 44.0, 96.0, 10.0, 1.6, 20.0, MAT_CABLE)
+    b.cables(20.0, 58.0, 48.0, 100.0, 12.0, 1.0, 20.0, MAT_PINK)
+    for i in 0..5u32 { b.limbs(26.0 + i.to_f32() * 5.0, 86.0 + i.to_f32() * 4.0, 0.7, 31.0 + i.to_f32() * 5.0, 80.0 + i.to_f32() * 4.0, 0.7, 21.0, MAT_CHROME) }
+    b.ball(84.0, 78.0, 22.0, 42.0, gape + 11.0, 9.0, MAT_GORE)
+    b.ball(84.0, 78.0, 30.0, 35.0, gape + 3.0, 4.0, MAT_BLACK)
+    b.ball(84.0, 78.0 + gape * 0.45, 32.0, 17.0, gape * 0.42, 5.0, MAT_GORE)
+    for i in 0..13u32 {
+        let a = (i.to_f32() + 0.5) / 13.0 * 3.1416
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        let l = 9.0 + hash_unit(i.to_i32(), 3, 9) * 7.0
+        b.limb(84.0 + c * 36.0, 78.0 - s * (gape + 4.0), 3.2, 84.0 + c * (36.0 - l * 0.7), 78.0 - s * (gape + 4.0 - l), 0.5, 36.0, MAT_BONE)
+        b.limb(84.0 + c * 36.0, 78.0 + s * (gape + 4.0), 3.2, 84.0 + c * (36.0 - l * 0.7), 78.0 + s * (gape + 4.0 - l), 0.5, 36.0, MAT_BONE)
+    }
+    // A walker's hull, long since swallowed by what it carried: plates, hip rings, vents, a cockpit nobody sits in
+    b.plate(84.0, 2.0, 24.0, 84.0, 30.0, 34.0, 24.0, 5.0, MAT_GUNMETAL)
+    b.plate(84.0, 7.0, 13.0, 84.0, 20.0, 17.0, 29.0, 1.6, MAT_HAZARD)
+    b.plates(32.0, 22.0, 13.0, 18.0, 62.0, 11.0, 17.0, 5.0, MAT_FOE_HULL)
+    b.plates(24.0, 74.0, 10.0, 40.0, 104.0, 9.0, 17.0, 5.0, MAT_GUNMETAL)
+    for i in 0..3u32 { b.balls(33.0 - i.to_f32() * 7.0 + (i * i).to_f32() * 5.0, 38.0 + i.to_f32() * 27.0, 20.0, 8.0, 8.0, 7.0, MAT_BRASS) }
+    for i in 0..4u32 { b.limbs(60.0 + i.to_f32() * 4.6, 24.0, 1.2, 60.0 + i.to_f32() * 4.6, 31.0, 1.2, 30.0, MAT_BLACK) }
+    b.limbs(24.0, 30.0, 0.9, 16.0, 56.0, 0.9, 23.0, MAT_CYAN)
+    b.growths(84.0, 26.0, 40.0, 8.0, 27.0, 14, 4.0, MAT_GORE)
+    b.finish(0)
+}
+
+/// Boss 6. Frames 0-1 are whole; frames 2-3 have half the face shot off.
+priv fn bake_red_king(p: f32, f: u64) -> Sprite {
+    let b = Bake.body(200, 160, 32)
+    b.rim = 0x701838
+    let torn = f >= 2
+    // Horns sweep out and up
+    b.limbs(70.0, 52.0, 13.0, 34.0, 50.0, 11.0, 10.0, MAT_HORN)
+    b.limbs(34.0, 50.0, 11.0, 14.0, 28.0, 7.0, 10.0, MAT_HORN)
+    b.limbs(14.0, 28.0, 7.0, 22.0, 5.0, 1.2, 10.0, MAT_HORN)
+    for i in 0..4u32 { b.limbs(62.0 - i.to_f32() * 8.0, 40.0, 1.8, 62.0 - i.to_f32() * 8.0, 62.0, 1.8, 22.0, MAT_BLACK) }
+    b.ball(100.0, 66.0, 0.0, 46.0, 46.0, 26.0, MAT_DEVIL)
+    b.balls(68.0, 78.0, 8.0, 17.0, 20.0, 16.0, MAT_DEVIL)
+    // The upper row. The jaw below is a piece of its own
+    for i in 0..5u32 { b.limbs(77.0 + i.to_f32() * 5.0, 100.0, 2.8, 77.0 + i.to_f32() * 5.0, 114.0 - i.to_f32(), 0.5, 27.0, MAT_BONE) }
+    b.limbs(75.0, 101.0, 4.0, 72.0, 124.0, 0.8, 29.0, MAT_BONE)
+    // Brow, cheeks, nose
+    b.limbs(60.0, 52.0, 8.0, 94.0, 68.0, 7.0, 22.0, MAT_DEVIL)
+    b.balls(80.0, 74.0, 22.0, 12.0, 8.0, 5.0, MAT_BLACK)
+    b.ball(100.0, 84.0, 22.0, 9.0, 11.0, 9.0, MAT_DEVIL)
+    b.balls(95.5, 91.0, 30.0, 2.6, 3.4, 3.0, MAT_BLACK)
+    // Half demon, half machine: a chrome crown, jacks in the skull, cables down the horns, a steel jaw
+    for i in 0..5u32 {
+        let x = 76.0 + i.to_f32() * 5.4
+        b.limbs(x, 27.0 - i.to_f32() * 1.5, 2.2, x - 3.0, 15.0 - i.to_f32() * 2.4, 0.5, 24.0, MAT_CHROME)
+        b.balls(x, 28.0 - i.to_f32() * 1.5, 25.0, 1.3, 1.3, 1.6, MAT_PINK)
+    }
+    b.cables(66.0, 44.0, 36.0, 42.0, 9.0, 1.4, 22.0, MAT_CABLE)
+    b.cables(66.0, 41.0, 30.0, 36.0, 9.0, 0.9, 23.0, MAT_PINK)
+    // Steel over half the skull, bolts, vents behind the ears, sockets for wings and arms
+    b.plates(62.0, 34.0, 13.0, 56.0, 62.0, 11.0, 21.0, 4.0, MAT_GUNMETAL)
+    b.plates(60.0, 38.0, 6.0, 57.0, 52.0, 6.0, 25.0, 1.4, MAT_HAZARD)
+    b.plate(100.0, 20.0, 15.0, 100.0, 30.0, 20.0, 18.0, 4.0, MAT_GUNMETAL)
+    for i in 0..3u32 { b.balls(66.0 - i.to_f32() * 3.0, 34.0 + i.to_f32() * 12.0, 26.0, 1.8, 1.8, 2.0, MAT_CHROME) }
+    b.balls(60.0, 96.0, 4.0, 13.0, 13.0, 9.8, MAT_GUNMETAL)
+    b.balls(60.0, 96.0, 12.1, 5.5, 5.5, 5.2, MAT_BRASS)
+    b.limbs(74.0, 88.0, 0.6, 86.0, 84.0, 0.6, 30.0, MAT_BLACK)
+    b.limbs(77.0, 84.0, 0.6, 79.0, 91.0, 0.6, 30.0, MAT_BLACK)
+    // A drop of blood, branded into the forehead
+    b.limbs(99.0, 30.0, 1.4, 93.0, 46.0, 1.8, 26.0, MAT_LAVA)
+    b.limbs(93.0, 46.0, 1.8, 96.0, 53.0, 1.8, 26.0, MAT_LAVA)
+    b.limbs(96.0, 53.0, 1.8, 100.0, 55.0, 1.8, 26.0, MAT_LAVA)
+    if torn {
+        b.growths(128.0, 56.0, 24.0, 30.0, 26.0, 30, 6.0, MAT_GORE)
+        b.ball(124.0, 58.0, 26.0, 20.0, 24.0, 14.0, MAT_BONE)
+        b.ball(120.0, 74.0, 38.0, 10.0, 9.0, 5.0, MAT_BLACK)
+        b.growths(116.0, 38.0, 12.0, 8.0, 38.0, 12, 4.0, MAT_FLESH)
+        b.limb(134.0, 44.0, 1.2, 124.0, 62.0, 0.8, 40.0, MAT_BLACK)
+        b.growths(120.0, 100.0, 16.0, 10.0, 30.0, 12, 3.5, MAT_GORE)
+    }
+    b.finish(0)
+}
+
+// Gib sprites. Metal first, then meat.
+pub const GIB_PLATE: u32 = 0
+pub const GIB_PIPE: u32 = 1
+pub const GIB_MEAT: u32 = 2
+pub const GIB_BONE: u32 = 3
+pub const GIB_GUT: u32 = 4
+pub const GIB_EYE: u32 = 5
+pub const GIB_SKULL: u32 = 6
+pub const GIB_HAND: u32 = 7
+
+priv fn bake_gib(kind: u32) -> Sprite {
+    let b = Bake.new(22, 22, 40 + kind)
+    match kind {
+        0 => {
+            b.plate(5.0, 7.0, 4.0, 17.0, 14.0, 5.0, 0.0, 1.5, MAT_FOE_HULL)
+            b.ball(10.0, 10.0, 2.0, 1.4, 1.4, 1.4, MAT_BRASS)
+        }
+        1 => b.limb(4.0, 6.0, 1.8, 17.0, 14.0, 2.4, 0.0, MAT_GUNMETAL)
+        2 => {
+            b.growths(11.0, 11.0, 5.0, 4.0, 0.0, 8, 3.6, MAT_GORE)
+            b.growths(11.0, 11.0, 4.0, 4.0, 2.0, 3, 2.4, MAT_FLESH)
+        }
+        3 => {
+            b.limb(5.0, 6.0, 1.5, 17.0, 15.0, 1.5, 0.0, MAT_BONE)
+            b.growths(5.0, 6.0, 1.6, 1.6, 0.0, 4, 2.0, MAT_BONE)
+            b.growths(17.0, 15.0, 1.6, 1.6, 0.0, 4, 2.2, MAT_GORE)
+        }
+        4 => {
+            b.limb(3.0, 5.0, 2.0, 9.0, 12.0, 2.2, 0.0, MAT_FLESH)
+            b.limb(9.0, 12.0, 2.2, 14.0, 6.0, 2.0, 1.0, MAT_GORE)
+            b.limb(14.0, 6.0, 2.0, 18.0, 16.0, 1.4, 0.0, MAT_FLESH)
+        }
+        5 => {
+            b.limb(11.0, 8.0, 1.4, 10.0, 1.0, 0.6, 0.0, MAT_GORE)
+            b.eye(11.0, 12.0, 0.0, 5.5, 0.3)
+        }
+        6 => {
+            b.ball(11.0, 9.0, 0.0, 6.0, 5.6, 5.0, MAT_BONE)
+            b.plate(11.0, 11.0, 3.6, 11.0, 18.0, 3.0, 1.0, 2.0, MAT_BONE)
+            b.balls(8.6, 10.0, 4.0, 1.7, 1.9, 2.0, MAT_BLACK)
+            b.growths(14.0, 5.0, 2.0, 2.0, 4.0, 3, 1.8, MAT_GORE)
+        }
+        _ => {
+            b.ball(11.0, 13.0, 0.0, 4.0, 4.0, 3.0, MAT_DEVIL)
+            for i in 0..4u32 { b.limb(8.0 + i.to_f32() * 2.0, 11.0, 1.2, 6.0 + i.to_f32() * 3.2, 4.0, 0.5, 1.0, MAT_DEVIL) }
+            b.growths(11.0, 17.0, 2.4, 1.6, 1.0, 4, 1.8, MAT_GORE)
+        }
+    }
+    b.finish(OUTLINE)
+}
+
+/// Every organ has a colour, on the ship, on its case and in the strip below: cold blue sees, white cuts,
+/// amber spits, violet stings, red beats.
+pub const ORGAN_HUES: [u32; 5] = [0xFF40C8FF, 0xFFFFF0D0, 0xFFFFA820, 0xFFC060FF, 0xFFFF3048]
+
+// Organ pickups, in the order the ship grows them.
+pub const ORGAN_EYE: u32 = 0
+pub const ORGAN_BONE: u32 = 1
+pub const ORGAN_MAW: u32 = 2
+pub const ORGAN_TENTACLE: u32 = 3
+pub const ORGAN_HEART: u32 = 4
+
+priv fn bake_organ(kind: u32, outline: u32) -> Sprite {
+    let b = Bake.new(30, 30, 60 + kind)
+    match kind {
+        0 => {
+            b.limb(15.0, 10.0, 2.2, 11.0, 2.0, 0.8, 0.0, MAT_GORE)
+            b.eye(15.0, 17.0, 0.0, 9.0, 0.2)
+        }
+        1 => {
+            b.limb(15.0, 3.0, 2.2, 15.0, 27.0, 2.0, 0.0, MAT_BONE)
+            for i in 0..3u32 {
+                b.limbs(14.0, 7.0 + i.to_f32() * 6.0, 1.7, 5.0, 9.0 + i.to_f32() * 6.0, 1.3, 0.0, MAT_BONE)
+                b.limbs(5.0, 9.0 + i.to_f32() * 6.0, 1.3, 7.0, 14.0 + i.to_f32() * 6.0, 0.4, 0.0, MAT_BONE)
+            }
+        }
+        2 => {
+            b.ball(15.0, 15.0, 0.0, 12.0, 9.5, 6.0, MAT_GORE)
+            b.ball(15.0, 15.0, 5.0, 9.0, 5.5, 2.0, MAT_BLACK)
+            for i in 0..5u32 {
+                let x = 8.0 + i.to_f32() * 3.5
+                b.limb(x, 9.5, 1.6, x, 14.0, 0.4, 8.0, MAT_BONE)
+                b.limb(x, 20.5, 1.6, x, 16.0, 0.4, 8.0, MAT_BONE)
+            }
+        }
+        3 => {
+            b.limb(7.0, 26.0, 4.2, 9.0, 14.0, 3.4, 0.0, MAT_FLESH)
+            b.limb(9.0, 14.0, 3.4, 20.0, 12.0, 2.6, 0.0, MAT_FLESH)
+            b.limb(20.0, 12.0, 2.6, 23.0, 4.0, 0.7, 0.0, MAT_FLESH)
+            b.growths(12.0, 16.0, 5.0, 6.0, 3.0, 6, 1.5, MAT_ROT)
+        }
+        _ => {
+            b.ball(11.5, 13.0, 0.0, 7.5, 7.5, 7.0, MAT_GORE)
+            b.ball(19.0, 13.0, 0.0, 6.8, 7.0, 7.0, MAT_GORE)
+            b.plate(15.0, 13.0, 11.0, 15.0, 28.0, 0.8, 0.0, 6.0, MAT_GORE)
+            b.limb(13.0, 9.0, 2.2, 12.0, 2.0, 1.8, 4.0, MAT_FLESH)
+            b.limb(17.0, 9.0, 1.8, 22.0, 3.0, 1.4, 4.0, MAT_DEVIL)
+        }
+    }
+    b.finish(outline)
+}
+
+/// The case organs are sold in: chrome caps, a neon ring and dark glass. The organ floats inside.
+pub fn bake_canister() -> Sprite {
+    let b = Bake.new(46, 58, 71)
+    b.plate(23.0, 6.0, 14.0, 23.0, 52.0, 14.0, -8.0, 4.0, MAT_BLACK)
+    b.limb(12.0, 8.0, 4.0, 34.0, 8.0, 4.0, 2.0, MAT_CHROME)
+    b.limb(12.0, 50.0, 4.0, 34.0, 50.0, 4.0, 2.0, MAT_CHROME)
+    b.limb(11.0, 13.4, 0.9, 35.0, 13.4, 0.9, 3.0, MAT_CYAN)
+    b.limb(11.0, 44.6, 0.9, 35.0, 44.6, 0.9, 3.0, MAT_PINK)
+    b.limbs(9.6, 13.0, 1.1, 9.6, 45.0, 1.1, 0.0, MAT_GUNMETAL)
+    b.limbs(5.0, 24.0, 1.6, 5.0, 34.0, 1.6, 0.0, MAT_GUNMETAL)
+    b.cables(9.0, 20.0, 9.0, 38.0, 0.0, 0.7, 2.0, MAT_CABLE)
+    b.plate(18.0, 2.6, 1.6, 28.0, 2.6, 1.6, 2.0, 1.0, MAT_HAZARD)
+    b.finish(OUTLINE)
+}
+
+/// What stands on an ordinary roof: a pad, fans, an atrium, a tank, servers or shacks.
+priv fn furnish_roof(mut b: Bake, k: u32, x: f32, w: f32, h: f32) {
+    match k {
+        0 => {
+            // Landing pad
+            b.ball(x, h * 0.5, 0.0, 24.0, 24.0, 3.0, MAT_MATTE)
+            for i in 0..24u32 {
+                let a = i.to_f32() * 0.2618
+                b.ball(x + std.f32.cos(a) * 21.0, h * 0.5 + std.f32.sin(a) * 21.0, 2.0, 0.9, 0.9, 1.0, if i % 2 == 0 { MAT_CYAN } else { MAT_CHROME })
+            }
+            b.limbs(x - 6.0, h * 0.5 - 8.0, 1.2, x - 6.0, h * 0.5 + 8.0, 1.2, 3.0, MAT_AMBER)
+            b.limb(x - 6.0, h * 0.5, 1.2, x + 6.0, h * 0.5, 1.2, 3.0, MAT_AMBER)
+            b.plate(9.0, 9.0, 5.0, 17.0, 9.0, 5.0, 1.0, 4.0, MAT_GUNMETAL)
+        }
+        1 => {
+            // Cooling fans and ducts
+            for i in 0..3u32 {
+                let y = 15.0 + i.to_f32() * 21.0
+                b.plate(18.0, y - 8.0, 9.0, 18.0, y + 8.0, 9.0, 1.0, 5.0, MAT_GUNMETAL)
+                b.ball(18.0, y, 5.4, 7.0, 7.0, 0.8, MAT_BLACK)
+                for a in 0..4u32 { b.limb(18.0, y, 1.0, 18.0 + std.f32.cos(a.to_f32() * 1.571 + i.to_f32()) * 6.0, y + std.f32.sin(a.to_f32() * 1.571 + i.to_f32()) * 6.0, 0.6, 6.0, MAT_CHROME) }
+            }
+            b.limb(38.0, 8.0, 4.0, 38.0, 66.0, 4.0, 1.0, MAT_CHROME)
+            b.limb(38.0, 40.0, 3.4, 56.0, 40.0, 3.4, 1.0, MAT_CHROME)
+            b.plate(50.0, 10.0, 6.0, 50.0, 28.0, 6.0, 1.0, 7.0, MAT_CONCRETE)
+        }
+        2 => {
+            // Glass atrium with light under it
+            b.plate(x, 9.0, 26.0, x, h - 7.0, 26.0, 1.0, 5.0, MAT_GLASS)
+            for i in 0..7u32 { b.limb(14.0 + i.to_f32() * 8.4, 9.0, 0.7, 14.0 + i.to_f32() * 8.4, h - 7.0, 0.7, 7.0, MAT_MATTE) }
+            b.limb(12.0, h * 0.5, 0.9, w - 10.0, h * 0.5, 0.9, 7.0, MAT_MATTE)
+        }
+        3 => {
+            // Water tank and aerials
+            b.ball(22.0, 24.0, 0.0, 13.0, 13.0, 15.0, MAT_GUNMETAL)
+            b.ball(22.0, 24.0, 13.0, 4.0, 4.0, 4.0, MAT_HAZARD)
+            b.limb(40.0, 40.0, 0.8, 36.0, 10.0, 0.4, 12.0, MAT_CHROME)
+            b.limb(43.0, 41.0, 0.8, 45.0, 14.0, 0.4, 12.0, MAT_CHROME)
+            b.cable(24.0, 36.0, 42.0, 42.0, 5.0, 1.0, 3.0, MAT_CABLE)
+        }
+        4 => {
+            // Server farm: racks and cable looms
+            for i in 0..4u32 {
+                let y = 10.0 + i.to_f32() * 15.0
+                b.plate(34.0, y, 24.0, 34.0, y + 9.0, 24.0, 1.0, 6.0, MAT_MATTE)
+                for j in 0..9u32 { b.ball(14.0 + j.to_f32() * 5.0, y + 4.5, 6.0, 0.9, 0.9, 1.0, if (i + j) % 3 == 0 { MAT_PINK } else { MAT_CYAN }) }
+            }
+            b.cable(62.0, 8.0, 61.0, 62.0, 2.0, 1.6, 2.0, MAT_CABLE)
+            b.cable(59.0, 10.0, 60.0, 60.0, -2.0, 1.2, 3.0, MAT_PINK)
+        }
+        _ => {
+            // Shacks and washing: people live up here
+            b.plate(10.0, 10.0, 7.0, 32.0, 10.0, 7.0, 1.0, 4.0, MAT_FOE_HULL)
+            b.plate(12.0, 28.0, 8.0, 28.0, 28.0, 8.0, 1.0, 3.0, MAT_HAZARD)
+            b.plate(46.0, 24.0, 12.0, 66.0, 24.0, 12.0, 1.0, 5.0, MAT_GUNMETAL)
+            b.cable(20.0, 18.0, 60.0, 12.0, 4.0, 0.5, 8.0, MAT_AMBER)
+            b.ball(40.0, 33.0, 0.0, 3.6, 3.6, 4.0, MAT_BRASS)
+        }
+    }
+}
+
+/// Islands in the swamp: what people built here, and what grew over it.
+priv fn furnish_swamp(mut b: Bake, k: u32, x: f32, w: f32, h: f32) {
+    let y = h * 0.5
+    match k {
+        0 | 4 => {
+            // A dead tree, from above, with its fruit
+            for i in 0..7u32 {
+                let a = i.to_f32() * 0.8976 + 0.3
+                let r = w * 0.27
+                let ex = x + std.f32.cos(a) * r
+                let ey = y + std.f32.sin(a) * r
+                b.limb(x, y, 6.0, ex, ey, 3.0, 5.0, MAT_HORN)
+                b.limb(ex, ey, 3.0, x + std.f32.cos(a + 0.35) * w * 0.46, y + std.f32.sin(a + 0.35) * w * 0.46, 0.6, 5.0, MAT_HORN)
+                b.limb(ex, ey, 2.0, x + std.f32.cos(a - 0.4) * w * 0.42, y + std.f32.sin(a - 0.4) * w * 0.42, 0.5, 5.0, MAT_HORN)
+                if i % 2 == 0 {
+                    b.limb(ex, ey, 0.5, ex + 2.0, ey + 7.0, 0.5, 9.0, MAT_CABLE)
+                    b.limb(ex + 2.0, ey + 9.0, 2.6, ex + 2.0, ey + 15.0, 1.4, 9.0, MAT_SKIN)
+                    b.ball(ex + 2.0, ey + 7.0, 10.0, 2.2, 2.4, 2.4, MAT_BONE)
+                }
+            }
+            b.ball(x, y, 6.0, 7.0, 7.0, 4.0, MAT_BLACK)
+        }
+        1 => {
+            // Graves. Most have been opened from inside
+            for i in 0..2u32 { for j in 0..3u32 {
+                let gx = 18.0 + i.to_f32() * 25.0
+                let gy = 14.0 + j.to_f32() * 21.0
+                b.plate(gx, gy, 6.0, gx, gy + 15.0, 6.0, 1.0, 2.0, if (i + j) % 3 == 0 { MAT_CONCRETE } else { MAT_BLACK })
+                b.plate(gx, gy - 3.0, 5.0, gx, gy + 1.4, 5.0, 4.0, 3.0, MAT_STONE)
+                if (i + j) % 3 == 1 { for q in 0..4u32 { b.limb(gx - 3.0 + q.to_f32() * 2.0, gy + 10.0, 1.0, gx - 4.0 + q.to_f32() * 2.6, gy + 4.0, 0.6, 4.0, MAT_DROWNED) } }
+            } }
+        }
+        2 => {
+            // A shack that is going under
+            b.plate(x - 4.0, 9.0, 27.0, x + 3.0, h - 8.0, 25.0, 2.0, 8.0, MAT_HORN)
+            for i in 0..8u32 { b.limb(12.0 + i.to_f32() * 7.0, 9.0, 0.8, 14.0 + i.to_f32() * 7.0, h - 9.0, 0.8, 9.4, MAT_CABLE) }
+            b.plate(24.0, 22.0, 6.0, 25.0, 33.0, 6.0, 10.0, 0.6, MAT_AMBER)
+            b.limb(24.0, 21.0, 0.8, 25.0, 34.0, 0.8, 11.0, MAT_BLACK)
+        }
+        3 => {
+            // The well. Do not drink
+            b.ball(x, y, 0.0, 18.0, 18.0, 8.0, MAT_STONE)
+            b.ball(x, y, 5.0, 12.0, 12.0, 4.0, MAT_BLACK)
+            for i in 0..5u32 { b.limb(x, y, 1.6, x + std.f32.cos(i.to_f32() * 1.26) * 14.0, y + std.f32.sin(i.to_f32() * 1.26) * 14.0, 1.0, 9.0, MAT_DROWNED) }
+            b.ball(x, y, 8.0, 3.4, 3.4, 4.0, MAT_TANK)
+        }
+        _ => {
+            // A boat full of people who nearly got away
+            b.ball(x, y, 0.0, 34.0, 15.0, 7.0, MAT_HORN)
+            b.ball(x, y, 4.0, 28.0, 10.0, 4.0, MAT_BLACK)
+            for i in 0..6u32 {
+                b.ball(16.0 + i.to_f32() * 9.0, y + (i % 2).to_f32() * 4.0 - 2.0, 6.0, 3.0, 3.0, 3.0, if i % 2 == 0 { MAT_BONE } else { MAT_DROWNED })
+                b.limb(16.0 + i.to_f32() * 9.0, y, 1.3, 14.0 + i.to_f32() * 10.0, y - 11.0, 0.7, 7.0, MAT_BONE)
+            }
+        }
+    }
+    b.growths(w * 0.24, h * 0.8, w * 0.2, h * 0.14, 1.0, 14, 3.4, MAT_BOG)
+    b.growths(w * 0.8, h * 0.2, w * 0.14, h * 0.14, 1.0, 10, 3.0, MAT_BOG)
+}
+
+/// What is left standing after the last war, under its snow.
+priv fn furnish_winter(mut b: Bake, k: u32, x: f32, w: f32, h: f32) {
+    let y = h * 0.5
+    match k {
+        0 => {
+            // A cooling tower, split, still warm at the bottom
+            b.ball(x, y, 0.0, 32.0, 32.0, 14.0, MAT_CONCRETE)
+            b.ball(x, y, 9.0, 23.0, 23.0, 9.0, MAT_BLACK)
+            b.ball(x, y, 15.4, 11.0, 11.0, 4.0, MAT_LAVA)
+            for i in 0..14u32 { b.limb(x + std.f32.cos(i.to_f32() * 0.4488) * 23.0, y + std.f32.sin(i.to_f32() * 0.4488) * 23.0, 1.2, x + std.f32.cos(i.to_f32() * 0.4488) * 31.0, y + std.f32.sin(i.to_f32() * 0.4488) * 31.0, 1.2, 12.0, MAT_GUNMETAL) }
+            b.plate(x + 24.0, y - 24.0, 4.0, x + 12.0, y - 10.0, 2.0, 14.0, 2.0, MAT_BLACK)
+        }
+        1 => {
+            // A silo with its doors open. The last one did not launch
+            b.plate(x, 10.0, 24.0, x, h - 8.0, 24.0, 1.0, 3.0, MAT_GUNMETAL)
+            b.ball(x, y, 2.0, 19.0, 19.0, 4.0, MAT_HAZARD)
+            b.ball(x, y, 5.0, 16.0, 16.0, 3.0, MAT_BLACK)
+            b.ball(x, y, 6.0, 10.0, 10.0, 12.0, MAT_FOE_HULL)
+            b.ball(x, y, 16.0, 3.0, 3.0, 4.0, MAT_AMBER)
+            b.plates(8.0, 22.0, 6.0, 8.0, 54.0, 6.0, 5.0, 2.0, MAT_FOE_HULL)
+        }
+        2 => {
+            // The roof fell in on the family below
+            b.plate(x - 6.0, 10.0, 22.0, x + 4.0, h - 8.0, 26.0, 1.6, 0.6, MAT_BLACK)
+            for i in 0..7u32 { b.limb(14.0 + i.to_f32() * 8.0, 8.0, 0.9, 10.0 + i.to_f32() * 9.0, h - 8.0 - (i % 3).to_f32() * 9.0, 0.7, 3.0, MAT_CABLE) }
+            for i in 0..4u32 { b.ball(24.0 + i.to_f32() * 8.0, 30.0 + (i % 2).to_f32() * 6.0, 1.0, 2.6, 2.6, 2.6, MAT_BONE) }
+            b.plate(52.0, 14.0, 9.0, 60.0, 34.0, 7.0, 3.0, 2.0, MAT_CONCRETE)
+        }
+        3 => {
+            // A dish that still listens
+            b.ball(x, y, 0.0, 19.0, 19.0, 6.0, MAT_GUNMETAL)
+            b.ball(x, y, 4.0, 16.0, 16.0, 2.0, MAT_STEEL)
+            b.limb(x - 10.0, y - 10.0, 0.9, x, y, 1.2, 8.0, MAT_CHROME)
+            b.limb(x + 11.0, y - 8.0, 0.9, x, y, 1.2, 8.0, MAT_CHROME)
+            b.ball(x, y, 9.0, 3.0, 3.0, 3.0, MAT_PINK)
+        }
+        4 => {
+            // Shelter 9. The hatch was welded from outside
+            b.plate(x, 10.0, 25.0, x, h - 8.0, 25.0, 1.0, 6.0, MAT_CONCRETE)
+            b.ball(x, y, 6.0, 15.0, 15.0, 4.0, MAT_GUNMETAL)
+            for i in 0..4u32 { b.limb(x, y, 1.6, x + std.f32.cos(i.to_f32() * 1.571 + 0.5) * 11.0, y + std.f32.sin(i.to_f32() * 1.571 + 0.5) * 11.0, 1.4, 10.0, MAT_CHROME) }
+            b.limb(x - 13.0, y + 5.0, 1.0, x + 13.0, y + 7.0, 1.0, 11.0, MAT_AMBER)
+            b.growths(x + 8.0, y + 19.0, 10.0, 3.0, 6.0, 6, 1.6, MAT_GORE)
+        }
+        _ => {
+            // A tram that stopped, with everyone aboard
+            b.plate(x, 11.0, 30.0, x, h - 9.0, 30.0, 1.0, 5.0, MAT_STEEL)
+            for i in 0..6u32 {
+                b.plate(15.0 + i.to_f32() * 9.4, 16.0, 3.4, 15.0 + i.to_f32() * 9.4, h - 14.0, 3.4, 6.0, 0.6, MAT_GLASS)
+                b.ball(15.0 + i.to_f32() * 9.4, y, 5.6, 2.0, 2.2, 2.4, MAT_SKIN)
+            }
+        }
+    }
+    // Snow, deepest where the wind leaves it
+    b.growths(w * 0.3, h - 8.0, w * 0.26, 5.0, 1.0, 16, 4.0, MAT_SNOW)
+    b.growths(9.0, h * 0.4, 5.0, h * 0.3, 1.0, 12, 3.6, MAT_SNOW)
+    b.growths(w * 0.7, 9.0, w * 0.22, 3.6, 1.0, 10, 3.0, MAT_SNOW)
+    for i in 0..5u32 { b.limb(w * 0.45 + i.to_f32() * 6.0, h - 3.0, 1.4, w * 0.45 + i.to_f32() * 6.0, h + 3.0, 0.3, 4.0, MAT_ICE) }
+}
+
+/// What stands on the roofs of the foundry, where the army is made.
+priv fn furnish_foundry(mut b: Bake, k: u32, x: f32, w: f32, h: f32) {
+    let y = h * 0.5
+    // Spikes along the parapet
+    for i in 0..5u32 {
+        let q = 6.0 + i.to_f32() * (w - 10.0) * 0.25
+        b.limb(q, 5.0, 2.4, q, -3.0, 0.3, 6.0, MAT_HORN)
+        b.limb(q, h - 3.0, 2.4, q, h + 5.0, 0.3, 6.0, MAT_HORN)
+    }
+    match k {
+        0 => {
+            // The watchtower: rings of iron and four prongs. terrain.blood lights the eye in the middle
+            b.ball(x, y, 0.0, 31.0, 31.0, 5.0, MAT_GUNMETAL)
+            b.ball(x, y, 3.0, 22.0, 22.0, 5.0, MAT_MATTE)
+            b.ball(x, y, 6.6, 17.0, 14.0, 2.0, MAT_BLACK)
+            for i in 0..4u32 {
+                let a = i.to_f32() * 1.5708 + 0.7854
+                b.limb(x + std.f32.cos(a) * 30.0, y + std.f32.sin(a) * 30.0, 4.4, x + std.f32.cos(a + 0.35) * 17.0, y + std.f32.sin(a + 0.35) * 17.0, 0.6, 10.0, MAT_HORN)
+            }
+            for i in 0..16u32 { b.ball(x + std.f32.cos(i.to_f32() * 0.3927) * 26.0, y + std.f32.sin(i.to_f32() * 0.3927) * 26.0, 4.6, 0.9, 0.9, 1.2, MAT_PINK) }
+        }
+        1 => {
+            // Chimneys, still hot inside
+            for i in 0..3u32 {
+                let cy = 15.0 + i.to_f32() * 22.0
+                b.ball(19.0, cy, 0.0, 10.0, 10.0, 14.0, MAT_GUNMETAL)
+                b.ball(19.0, cy, 9.0, 7.0, 7.0, 6.4, MAT_BLACK)
+                b.ball(19.0, cy, 13.0, 4.4, 4.4, 3.0, MAT_LAVA)
+            }
+            b.limb(42.0, 6.0, 4.4, 42.0, h - 8.0, 4.4, 1.0, MAT_CHROME)
+            b.limb(51.0, 10.0, 2.4, 51.0, h - 10.0, 2.4, 1.0, MAT_PINK)
+        }
+        2 => {
+            // A crucible of violet slag, pouring
+            b.plate(x, 8.0, 27.0, x, h - 6.0, 27.0, 1.0, 5.0, MAT_GUNMETAL)
+            b.plate(x, 14.0, 20.0, x, h - 12.0, 20.0, 5.0, 1.0, MAT_SLAG)
+            for i in 0..5u32 { b.limb(14.0 + i.to_f32() * 12.0, 8.0, 1.4, 14.0 + i.to_f32() * 12.0, h - 6.0, 1.4, 8.0, MAT_BLACK) }
+        }
+        3 => {
+            // A gear the size of a house
+            b.ball(x, y, 0.0, 18.0, 18.0, 6.0, MAT_BRASS)
+            for i in 0..12u32 {
+                let a = i.to_f32() * 0.5236
+                b.limb(x + std.f32.cos(a) * 16.0, y + std.f32.sin(a) * 16.0, 2.6, x + std.f32.cos(a) * 22.0, y + std.f32.sin(a) * 22.0, 2.2, 1.0, MAT_BRASS)
+            }
+            b.ball(x, y, 4.0, 8.0, 8.0, 5.0, MAT_BLACK)
+            b.ball(x, y, 8.0, 3.0, 3.0, 3.0, MAT_PINK)
+        }
+        4 => {
+            // A hangar with its lid off: a machine on the gantry, half built, no head yet
+            b.plate(x, 7.0, 28.0, x, h - 6.0, 28.0, 0.0, 1.0, MAT_BLACK)
+            b.plates(22.0, 26.0, 7.0, 22.0, 40.0, 6.0, 2.0, 4.0, MAT_FOE_HULL)
+            b.plate(x, 20.0, 11.0, x, 48.0, 8.0, 3.0, 5.0, MAT_GUNMETAL)
+            b.ball(x, 33.0, 8.0, 5.0, 5.0, 3.0, MAT_SLAG)
+            b.limbs(20.0, 40.0, 3.6, 17.0, 58.0, 3.0, 1.0, MAT_CHROME)
+            b.limbs(30.0, 48.0, 4.0, 29.0, 62.0, 3.2, 1.0, MAT_CHROME)
+            for i in 0..3u32 { b.limb(7.0, 16.0 + i.to_f32() * 18.0, 1.2, w - 5.0, 16.0 + i.to_f32() * 18.0, 1.2, 11.0, MAT_HAZARD) }
+            b.cable(x, 18.0, 12.0, 10.0, 3.0, 1.2, 10.0, MAT_CABLE)
+        }
+        _ => {
+            // Conveyor: helmets, all the same size
+            b.plate(x, 9.0, 31.0, x, h - 8.0, 31.0, 1.0, 2.0, MAT_CABLE)
+            for i in 0..6u32 {
+                let q = 11.0 + i.to_f32() * 11.0
+                b.ball(q, y, 2.0, 4.4, 5.0, 5.0, MAT_GUNMETAL)
+                b.limb(q - 2.6, y + 1.4, 0.8, q + 2.6, y + 1.4, 0.8, 7.0, MAT_PINK)
+            }
+        }
+    }
+}
+
+/// Roofs, six for each world, cut to `ROOF_SIZES`: towers of the city, the same towers with something
+/// living in them, and what stands in hell.
+priv fn bake_roof(kind: u32) -> Sprite {
+    let world = kind / 6
+    let k = kind % 6
+    let size = ROOF_SIZES[k.to_u64()]
+    let w = size.0.to_f32()
+    let h = size.1.to_f32()
+    let b = Bake.new(size.0 + 2, size.1 + 2, 80 + kind)
+    b.rim = if world == WORLD_HELL { 0xFF6010 } else if world == WORLD_WINTER { 0x4090D0 } else if world == WORLD_SWAMP { 0x208888 } else if world == WORLD_FOUNDRY { 0xA020FF } else { 0xC02070 }
+    let base = if world == WORLD_HELL { MAT_STONE } else if world == WORLD_FOUNDRY { MAT_MATTE } else { MAT_CONCRETE }
+    let x = w * 0.5 + 1.0
+    // Parapet, then the deck sunk inside it
+    b.plate(x, 0.0, x + 1.0, x, h + 2.0, x + 1.0, 0.0, 1.0, base)
+    b.plate(x, 0.0, x + 1.0, x, 3.0, x + 1.0, 2.0, 2.0, base)
+    b.plate(x, h - 1.0, x + 1.0, x, h + 2.0, x + 1.0, 2.0, 2.0, base)
+    b.plate(0.0, h * 0.5, h * 0.5 + 2.0, 3.0, h * 0.5, h * 0.5 + 2.0, 2.0, 2.0, base)
+    b.plate(w - 1.0, h * 0.5, h * 0.5 + 2.0, w + 2.0, h * 0.5, h * 0.5 + 2.0, 2.0, 2.0, base)
+    if world == WORLD_FOUNDRY {
+        furnish_foundry(mut b, k, x, w, h)
+    } else if world == WORLD_SWAMP {
+        furnish_swamp(mut b, k, x, w, h)
+    } else if world == WORLD_WINTER {
+        furnish_winter(mut b, k, x, w, h)
+    } else {
+        furnish_roof(mut b, k, x, w, h)
+    }
+    if world == WORLD_BLEED {
+        // Something has moved in
+        b.growths(x, h * 0.5, w * 0.42, h * 0.42, 3.0, 20, 6.0, MAT_FLESH)
+        b.growths(x, h * 0.5, w * 0.36, h * 0.36, 7.0, 12, 3.0, MAT_GORE)
+        for i in 0..7u32 {
+            let a = hash_unit(i.to_i32(), 5, kind) * 6.283
+            b.cable(x, h * 0.5, x + std.f32.cos(a) * w * 0.48, h * 0.5 + std.f32.sin(a) * h * 0.48, 5.0, 1.6, 8.0, MAT_GORE)
+        }
+        if k == 0 || k == 4 {
+            b.ball(x, h * 0.5, 8.0, 17.0, 15.0, 9.0, MAT_FLESH)
+            // An open socket. terrain.blood puts the eye in, so that it can follow you
+            b.ball(x, h * 0.5, 14.0, 12.0, 11.0, 4.0, MAT_BLACK)
+        }
+        if k == 1 || k == 5 {
+            for i in 0..5u32 { b.limbs(x - 2.0, 10.0 + i.to_f32() * h * 0.17, 1.8, x - 20.0, 14.0 + i.to_f32() * h * 0.17, 0.8, 12.0, MAT_BONE) }
+        }
+    }
+    if world == WORLD_HELL {
+        match k {
+            0 => for i in 0..5u32 {
+                let a = i.to_f32() * 1.2566 - 1.5708
+                b.limb(x + std.f32.cos(a) * 25.0, h * 0.5 + std.f32.sin(a) * 25.0, 1.3, x + std.f32.cos(a + 2.5133) * 25.0, h * 0.5 + std.f32.sin(a + 2.5133) * 25.0, 1.3, 7.0, MAT_LAVA)
+            }
+            1 | 3 => {
+                for i in 0..14i32 {
+                    let sx = 9.0 + hash_unit(i, 1, kind) * (w - 18.0)
+                    let sy = 9.0 + hash_unit(i, 2, kind) * (h - 18.0)
+                    b.ball(sx, sy, 6.0 + i.to_f32() * 0.6, 5.6, 5.2, 5.0, MAT_BONE)
+                    b.ball(sx - 2.2, sy + 0.8, 10.0 + i.to_f32() * 0.6, 1.5, 1.7, 2.4, MAT_BLACK)
+                    b.ball(sx + 2.2, sy + 0.8, 10.0 + i.to_f32() * 0.6, 1.5, 1.7, 2.4, MAT_BLACK)
+                }
+            }
+            2 => b.plate(x, 9.0, 24.0, x, h - 7.0, 24.0, 5.0, 3.0, MAT_LAVA)
+            _ => {
+                // Spikes, and people on them
+                for i in 0..5i32 {
+                    let sx = 12.0 + i.to_f32() * (w - 22.0) * 0.25
+                    let sy = h * (0.3 + hash_unit(i, 3, kind) * 0.4)
+                    b.limb(sx, sy + 12.0, 2.0, sx, sy - 14.0, 0.3, 9.0, MAT_HORN)
+                    if i % 2 == 0 {
+                        b.ball(sx, sy + 1.0, 8.0, 3.6, 5.6, 4.0, MAT_SKIN)
+                        b.ball(sx, sy - 7.0, 9.0, 2.6, 2.8, 3.0, MAT_BONE)
+                        b.limb(sx - 2.0, sy - 1.0, 1.4, sx - 8.0, sy + 4.0, 0.8, 8.0, MAT_SKIN)
+                        b.limb(sx + 2.0, sy - 1.0, 1.4, sx + 8.0, sy + 4.0, 0.8, 8.0, MAT_SKIN)
+                        b.growths(sx, sy + 1.0, 3.0, 5.0, 11.0, 5, 1.5, MAT_GORE)
+                    }
+                }
+            }
+        }
+        b.cable(3.0, 6.0, w - 2.0, h * 0.8, 8.0, 1.2, 9.0, MAT_CABLE)
+    }
+    let out = b.finish(0xFF000000)
+    // Trim the one-unit border the shapes keep clear, so the roof fills its rectangle
+    let trimmed: Vec<u32> = []
+    for yy in RES..out.h - RES {
+        for xx in RES..out.w - RES { trimmed.push(out.px[(yy * out.w + xx).to_u64()] | 0xFF000000) }
+    }
+    Sprite { w: out.w - RES * 2, h: out.h - RES * 2, px: move trimmed }
+}
+
+/// Nyx, your handler: a hood, a visor and a jaw full of wires.
+priv fn bake_nyx() -> Sprite {
+    let b = Bake.new(40, 40, 91)
+    b.plate(20.0, 26.0, 12.0, 20.0, 40.0, 19.0, 0.0, 5.0, MAT_MATTE)
+    b.ball(20.0, 17.0, 0.0, 14.0, 15.0, 9.0, MAT_CABLE)
+    b.ball(20.0, 19.0, 4.0, 9.4, 11.0, 8.0, MAT_SKIN)
+    b.plate(20.0, 12.5, 10.0, 20.0, 19.0, 9.0, 12.0, 1.6, MAT_CHROME)
+    b.plate(20.0, 14.0, 9.0, 20.0, 17.6, 8.0, 13.6, 1.0, MAT_PINK)
+    b.limb(16.6, 25.2, 0.8, 23.4, 25.2, 0.8, 12.0, MAT_GORE)
+    b.limb(28.0, 20.0, 0.7, 25.0, 28.0, 0.6, 11.0, MAT_CYAN)
+    b.cables(9.0, 16.0, 12.0, 34.0, 0.0, 1.0, 10.0, MAT_CABLE)
+    b.cables(8.0, 18.0, 10.0, 36.0, 0.0, 0.7, 11.0, MAT_PINK)
+    b.limbs(12.0, 5.0, 1.8, 7.0, 0.0, 0.6, 7.0, MAT_CHROME)
+    b.finish(OUTLINE)
+}
+
+/// Saint Io, from the ribs up, as large as she is shown. A programmer they made an icon of: gold set into the
+/// skin, a halo of instruments, hair like cable and cable like hair.
+priv fn bake_saint(awake: bool) -> Sprite {
+    let b = Bake.scaled(180, 200, 92, 0, RES_F)
+    b.rim = 0x187890
+    let x = 90.0
+    // The halo: a gold ring, rays, and a lamp at the end of every other one
+    for i in 0..72u32 {
+        let a = i.to_f32() * 0.08727
+        b.ball(x + std.f32.cos(a) * 56.0, 72.0 + std.f32.sin(a) * 56.0, -14.0, 2.7, 2.7, 2.4, MAT_GOLD)
+        b.ball(x + std.f32.cos(a) * 49.0, 72.0 + std.f32.sin(a) * 49.0, -14.0, 1.3, 1.3, 1.4, MAT_GOLD)
+    }
+    for i in 0..25u32 {
+        let a = 2.75 + i.to_f32() * 0.158
+        let long: f32 = if i % 2 == 0 { 72.0 } else { 65.0 }
+        b.limb(x + std.f32.cos(a) * 57.0, 72.0 + std.f32.sin(a) * 57.0, 1.9, x + std.f32.cos(a) * long, 72.0 + std.f32.sin(a) * long, 0.4, -14.0, if i % 2 == 0 { MAT_GOLD } else { MAT_CHROME })
+        if i % 4 == 0 { b.ball(x + std.f32.cos(a) * 62.0, 72.0 + std.f32.sin(a) * 62.0, -12.0, 1.7, 1.7, 1.7, MAT_CYAN) }
+    }
+    // Hair: it spreads over the pillow and down past the shoulders in long locks
+    b.ball(x, 60.0, -12.0, 37.0, 39.0, 17.0, MAT_HAIR)
+    for i in 0..34i32 {
+        let side: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let n = (i / 2).to_f32()
+        let from = 0.35 + n * 0.115
+        let sx = x + side * std.f32.sin(from) * 25.0
+        let sy = 58.0 - std.f32.cos(from) * 30.0
+        let ex = x + side * (30.0 + n * 1.5 + hash_unit(i, 1, 93) * 12.0)
+        let ey = 92.0 + n * 3.0 + hash_unit(i, 2, 93) * 26.0
+        let mx = ex + side * (9.0 - n * 0.3)
+        let my = (sy + ey) * 0.5 - 8.0
+        let mat: u8 = if i % 11 == 4 { MAT_CYAN } else if i % 13 == 6 { MAT_PINK } else { MAT_HAIR }
+        let thick: f32 = if mat == MAT_HAIR { 2.6 } else { 0.7 }
+        let px = sx
+        let py = sy
+        for q in 1..10u32 {
+            let t = q.to_f32() / 9.0
+            let u = 1.0 - t
+            let nx = sx * u * u + mx * 2.0 * u * t + ex * t * t
+            let ny = sy * u * u + my * 2.0 * u * t + ey * t * t
+            b.limb(px, py, thick * (1.05 - t * 0.7), nx, ny, thick * (1.0 - t * 0.7), 3.0 - t * 12.0 + hash_unit(i, 3, 93) * 2.0, mat)
+            px = nx
+            py = ny
+        }
+    }
+    // Neck and shoulders, a gown of linen in folds
+    b.ball(x, 168.0, -16.0, 76.0, 46.0, 22.0, MAT_LINEN)
+    b.ball(x, 200.0, -10.0, 60.0, 60.0, 22.0, MAT_LINEN)
+    b.limb(x, 92.0, 11.0, x, 128.0, 13.0, -8.0, MAT_PALE)
+    b.ball(x, 134.0, -9.0, 34.0, 17.0, 15.0, MAT_PALE)
+    // Tendons, the hollow of the throat, collarbones
+    b.pushes(83.0, 114.0, 4.0, 17.0, 1.9)
+    b.push(x, 124.0, 6.0, 6.0, -3.4)
+    b.pushes(73.0, 129.0, 16.0, 3.2, 2.6)
+    b.pushes(72.0, 134.0, 15.0, 3.4, -1.6)
+    for i in 0..9u32 {
+        let n = i.to_f32()
+        b.pushes(24.0 + n * 6.4, 164.0 + n * 3.6, 5.0, 38.0 - n * 1.6, if i % 2 == 0 { 2.4 } else { -2.6 })
+    }
+    b.limbs(56.0, 140.0, 1.4, 86.0, 160.0, 1.4, 11.0, MAT_GOLD)
+    // The head: skull, then a jaw that narrows
+    b.ball(x, 60.0, 0.0, 25.0, 31.0, 24.0, MAT_PALE)
+    b.ball(x, 74.0, 0.0, 20.0, 25.0, 22.0, MAT_PALE)
+    b.ball(x, 88.0, 0.0, 12.0, 14.0, 18.0, MAT_PALE)
+    b.pushes(75.0, 82.0, 9.0, 12.0, 1.8)
+    b.push(x, 46.0, 21.0, 14.0, 1.6)
+    // Brow, sockets, cheekbones, the hollow under them
+    b.pushes(78.6, 63.4, 10.0, 6.6, -4.6)
+    b.pushes(77.6, 56.6, 10.0, 3.6, 2.0)
+    b.pushes(73.6, 73.6, 9.0, 6.0, 2.1)
+    b.pushes(76.0, 84.0, 7.0, 8.0, -1.7)
+    b.push(x, 60.0, 4.0, 7.0, 0.8)
+    // Nose: a bridge that grows into a tip, wings, and the dip below
+    b.push(x, 68.0, 3.6, 12.0, 3.6)
+    b.push(x, 75.4, 4.4, 4.0, 3.2)
+    b.pushes(86.4, 76.6, 2.9, 2.7, 1.8)
+    b.pushes(88.0, 78.9, 1.3, 0.9, -2.2)
+    b.dye(88.0, 79.0, 1.1, 0.7, 0.0, MAT_LIPS)
+    b.dye(92.0, 79.0, 1.1, 0.7, 0.0, MAT_LIPS)
+    b.push(x, 82.0, 1.7, 2.6, -1.0)
+    // Mouth: two lips and the line between them
+    b.push(x, 87.6, 9.0, 5.0, 1.4)
+    b.dye(x, 86.6, 7.2, 1.7, 0.0, MAT_LIPS)
+    b.dye(x, 89.4, 6.0, 2.1, 0.0, MAT_LIPS)
+    b.pushes(87.4, 86.2, 3.4, 1.5, 0.8)
+    b.push(x, 89.8, 5.6, 2.2, 1.6)
+    b.push(x, 87.8, 7.6, 0.9, -1.8)
+    b.push(x, 92.8, 5.0, 1.6, -0.9)
+    b.push(x, 97.4, 5.6, 4.4, 1.9)
+    for side in 0..2u32 {
+        let d: f32 = if side == 0 { -1.0 } else { 1.0 }
+        let ex = x + d * 11.6
+        let z = b.level(ex, 64.0)
+        if awake {
+            // Open: a wet white, an iris of gold wire, and lids that cast a shadow
+            b.ball(ex, 64.2, z - 3.0, 6.0, 3.5, 4.2, MAT_WHITE_OF_EYE)
+            b.dye(ex, 64.6, 2.9, 2.9, 0.0, MAT_IRIS)
+            b.dye(ex, 64.6, 1.4, 1.5, 0.0, MAT_BLACK)
+            b.ball(ex - 1.2, 63.2, z + 1.0, 0.6, 0.6, 0.6, MAT_WHITE_OF_EYE)
+            b.cable(ex - 6.4, 64.6, ex + 6.4, 64.6, -3.6, 1.3, z - 0.4, MAT_PALE)
+            b.cable(ex - 6.4, 65.4, ex + 6.4, 65.4, -3.1, 0.6, z + 1.2, MAT_BLACK)
+            b.cable(ex - 5.6, 65.6, ex + 5.6, 65.6, 2.6, 0.6, z - 0.2, MAT_PALE)
+        } else {
+            // Closed: the lid is full over the eye, with lashes along its edge
+            b.push(ex, 63.4, 6.6, 4.4, 3.4)
+            for q in 0..13u32 {
+                let t = q.to_f32() / 6.0 - 1.0
+                let lx = ex + t * 6.2
+                let ly = 66.2 + (1.0 - t * t) * 1.7
+                let lz = b.level(lx, ly)
+                b.ball(lx, ly, lz - 0.2, 0.8, 0.55, 0.7, MAT_BLACK)
+                if q % 2 == 0 { b.limb(lx, ly, 0.35, lx + t * 1.4 + d * 0.3, ly + 1.9, 0.3, lz, MAT_BLACK) }
+            }
+        }
+        // Eyebrow, drawn in single hairs
+        for q in 0..14u32 {
+            let t = q.to_f32() / 13.0
+            let hx = x + d * (5.4 + t * 13.4)
+            let hy = 56.8 - std.f32.sin(t * 2.3) * 2.6 + t * 1.6
+            b.limb(hx, hy, 0.7 - t * 0.25, hx + d * 1.6, hy - 0.7, 0.35, b.level(hx, hy), MAT_HAIR)
+        }
+        // Gold: a line from the lock down past the eye, like a tear that was never wiped away
+        let gold: [(f32, f32); 6] = [(3.0, 44.0), (8.0, 48.0), (17.4, 52.0), (18.6, 66.0), (15.4, 76.0), (15.8, 90.0)]
+        for q in 0..5u64 {
+            let (ax, ay) = gold[q]
+            let (cx, cy) = gold[q + 1]
+            for k in 0..9u32 {
+                let t = k.to_f32() / 8.0
+                let px = x + d * (ax + (cx - ax) * t)
+                let py = ay + (cy - ay) * t
+                b.ball(px, py, b.level(px, py) - 0.3, 0.7, 0.7, 0.7, MAT_GOLD)
+            }
+            let zx = x + d * cx
+            b.ball(zx, cy, b.level(zx, cy) - 0.3, 1.3, 1.3, 1.1, if q == 2 { MAT_CYAN } else { MAT_GOLD })
+        }
+        // Breath: a thin clear line under the nose, over the cheek
+        for k in 0..22u32 {
+            let t = k.to_f32() / 21.0
+            let px = x + d * (1.8 + t * 21.0)
+            let py = 80.4 + std.f32.sin(t * 2.2) * 2.4 - t * 6.0
+            b.ball(px, py, b.level(px, py) - 0.1, 0.75, 0.75, 0.8, MAT_GLASS)
+        }
+    }
+    // The lock on the gate, set in her forehead
+    let z = b.level(x, 44.0)
+    b.ball(x, 44.0, z - 2.4, 5.6, 5.6, 4.0, MAT_GOLD)
+    b.ball(x, 44.0, z - 0.4, 3.9, 3.9, 3.0, MAT_BLACK)
+    b.ball(x, 44.0, z + 1.0, 2.5, 2.5, 2.4, if awake { MAT_CYAN } else { MAT_PINK })
+    for i in 0..6u32 { b.limb(x + std.f32.cos(i.to_f32() * 1.047) * 5.0, 44.0 + std.f32.sin(i.to_f32() * 1.047) * 5.0, 0.9, x + std.f32.cos(i.to_f32() * 1.047) * 8.0, 44.0 + std.f32.sin(i.to_f32() * 1.047) * 8.0, 0.4, z - 1.0, MAT_GOLD) }
+    // Lines into the neck: one takes, one gives
+    b.cable(80.0, 112.0, 40.0, 150.0, 10.0, 1.9, 12.0, MAT_CABLE)
+    b.cable(101.0, 112.0, 142.0, 148.0, 12.0, 1.9, 12.0, MAT_TANK)
+    b.ball(80.0, 112.0, 7.0, 3.2, 3.2, 3.2, MAT_CHROME)
+    b.ball(101.0, 112.0, 7.0, 3.2, 3.2, 3.2, MAT_CHROME)
+    // The port over her heart. scene.blood lights it with every beat
+    b.ball(x, 176.0, 8.0, 14.0, 14.0, 7.0, MAT_GOLD)
+    b.ball(x, 176.0, 11.0, 10.6, 10.6, 6.0, MAT_BLACK)
+    b.ball(x, 176.0, 12.0, 8.0, 8.0, 6.4, MAT_GORE)
+    for i in 0..8u32 { b.ball(x + std.f32.cos(i.to_f32() * 0.7854) * 12.2, 176.0 + std.f32.sin(i.to_f32() * 0.7854) * 12.2, 11.0, 1.3, 1.3, 2.0, MAT_CHROME) }
+    b.finish(0)
+}
+
+/// The room she lies in: a chapel that became a clinic. Cracked tiles, machines that were never meant for this,
+/// and candles, because nobody trusts the machines.
+priv fn bake_clinic() -> Sprite {
+    let b = Bake.scaled(384, 212, 94, 0, RES_F)
+    b.rim = 0x104858
+    for ty in 0..10i32 {
+        for tx in 0..18i32 {
+            let sink = hash_unit(tx, ty, 95)
+            if sink > 0.05 { b.plate(tx.to_f32() * 22.0 + 11.0, ty.to_f32() * 22.0 + 0.7, 10.3, tx.to_f32() * 22.0 + 11.0, ty.to_f32() * 22.0 + 21.3, 10.3, -14.0 + sink * 1.6, 1.0, MAT_TILE) }
+            else { b.plate(tx.to_f32() * 22.0 + 11.0, ty.to_f32() * 22.0, 11.0, tx.to_f32() * 22.0 + 11.0, ty.to_f32() * 22.0 + 22.0, 11.0, -18.0, 0.4, MAT_BLACK) }
+        }
+    }
+    // What was spilled here, and dried
+    for i in 0..9i32 { b.dye(20.0 + hash_unit(i, 1, 96) * 350.0, 20.0 + hash_unit(i, 2, 96) * 180.0, 6.0 + hash_unit(i, 3, 96) * 14.0, 4.0 + hash_unit(i, 4, 96) * 9.0, 1.1, MAT_GORE) }
+    // The bed: a slab on rails, a mattress, a pillow with the weight of a head in it
+    b.plate(192.0, 0.0, 74.0, 192.0, 212.0, 82.0, -12.0, 6.0, MAT_GUNMETAL)
+    b.plate(192.0, 6.0, 65.0, 192.0, 212.0, 73.0, -7.0, 5.0, MAT_LINEN)
+    for i in 0..12i32 { b.push(130.0 + hash_unit(i, 5, 96) * 124.0, 90.0 + hash_unit(i, 6, 96) * 110.0, 5.0 + hash_unit(i, 7, 96) * 6.0, 26.0, if i % 2 == 0 { 1.8 } else { -2.2 }) }
+    b.ball(192.0, 66.0, -6.0, 58.0, 46.0, 9.0, MAT_LINEN)
+    b.push(192.0, 70.0, 36.0, 34.0, -5.0)
+    for i in 0..7u32 { b.balls(121.0 - i.to_f32() * 0.6, 14.0 + i.to_f32() * 30.0, -3.0, 2.4, 2.4, 2.4, MAT_CHROME) }
+    // Left: the heart machine, with a dark screen that scene.blood writes on
+    b.plate(58.0, 74.0, 42.0, 58.0, 136.0, 42.0, -8.0, 6.0, MAT_GUNMETAL)
+    b.plate(58.0, 80.0, 36.0, 58.0, 118.0, 36.0, -1.0, 2.0, MAT_MATTE)
+    b.plate(58.0, 83.0, 33.0, 58.0, 115.0, 33.0, 1.4, 0.6, MAT_BLACK)
+    for i in 0..6u32 { b.ball(30.0 + i.to_f32() * 11.0, 127.0, -1.0, 3.0, 3.0, 3.0, if i % 3 == 1 { MAT_PINK } else { MAT_CHROME }) }
+    // Bellows and a pump, breathing for her
+    b.plate(40.0, 150.0, 18.0, 40.0, 206.0, 18.0, -8.0, 5.0, MAT_FOE_HULL)
+    for i in 0..7u32 { b.limb(27.0, 156.0 + i.to_f32() * 6.6, 2.7, 53.0, 156.0 + i.to_f32() * 6.6, 2.7, -2.0, MAT_CABLE) }
+    b.plate(84.0, 156.0, 14.0, 84.0, 196.0, 14.0, -8.0, 4.0, MAT_GUNMETAL)
+    b.ball(84.0, 176.0, -4.0, 10.0, 14.0, 9.0, MAT_GLASS)
+    // Right: a stand with the last clean blood, and the rack that holds the gate shut
+    b.limb(292.0, 14.0, 1.8, 292.0, 206.0, 1.8, -4.0, MAT_CHROME)
+    b.limb(280.0, 18.0, 1.4, 304.0, 18.0, 1.4, -2.0, MAT_CHROME)
+    for i in 0..2u32 {
+        let bx = 283.0 + i.to_f32() * 19.0
+        b.plate(bx, 24.0, 7.6, bx, 58.0, 6.6, -2.0, 5.0, if i == 0 { MAT_TANK } else { MAT_GLASS })
+        b.limb(bx - 5.0, 24.0, 1.3, bx + 5.0, 24.0, 1.3, 3.0, MAT_CHROME)
+        b.limb(bx, 59.0, 1.2, bx, 66.0, 0.8, 0.0, MAT_CHROME)
+    }
+    b.plate(346.0, 30.0, 28.0, 346.0, 150.0, 28.0, -8.0, 6.0, MAT_GUNMETAL)
+    b.plate(346.0, 36.0, 23.0, 346.0, 62.0, 23.0, -1.0, 1.4, MAT_BLACK)
+    for j in 0..6u32 {
+        b.plate(346.0, 70.0 + j.to_f32() * 12.6, 23.0, 346.0, 79.0 + j.to_f32() * 12.6, 23.0, -1.6, 2.0, MAT_MATTE)
+        for i in 0..7u32 { b.ball(327.0 + i.to_f32() * 6.2, 74.4 + j.to_f32() * 12.6, 0.4, 1.1, 1.1, 1.2, if (i * 5 + j * 3) % 7 < 2 { MAT_AMBER } else if (i + j) % 4 == 0 { MAT_CYAN } else { MAT_BLACK }) }
+    }
+    // Cables, everywhere, down to her
+    b.cable(98.0, 104.0, 152.0, 150.0, 18.0, 2.2, 0.0, MAT_CABLE)
+    b.cable(92.0, 120.0, 146.0, 172.0, 14.0, 1.8, 0.0, MAT_CABLE)
+    b.cable(98.0, 180.0, 142.0, 156.0, 10.0, 2.4, 0.0, MAT_CABLE)
+    b.cable(283.0, 66.0, 244.0, 148.0, 24.0, 1.8, 2.0, MAT_TANK)
+    b.cable(320.0, 110.0, 250.0, 120.0, 34.0, 2.2, 0.0, MAT_CABLE)
+    b.cable(320.0, 128.0, 254.0, 160.0, 22.0, 1.4, 1.0, MAT_CYAN)
+    // Candles in pools of their own wax
+    for i in 0..CANDLES.len() {
+        let (cx, cy, tall) = CANDLES[i]
+        b.ball(cx, cy + 1.5, -12.0, 6.4, 5.0, 3.4, MAT_LINEN)
+        b.limb(cx, cy, 2.7, cx + 0.6, cy - 2.0, 2.4, -10.0 + tall, MAT_LINEN)
+        b.ball(cx + 0.6, cy - 2.4, -7.0 + tall, 1.3, 1.6, 1.6, MAT_AMBER)
+    }
+    b.finish(0)
+}
+
+/// Where the candles stand in the clinic, and how much of each is left.
+pub const CANDLES: [(f32, f32, f32); 11] = [
+    (112.0, 28.0, 4.0), (104.0, 40.0, 2.0), (113.0, 50.0, 1.0), (270.0, 88.0, 3.0), (276.0, 100.0, 1.0), (268.0, 112.0, 2.0)
+    (110.0, 140.0, 2.0), (274.0, 186.0, 4.0), (284.0, 194.0, 2.0), (310.0, 172.0, 3.0), (12.0, 44.0, 3.0)
+]
+
+/// A bomb seen from behind as it falls away from you.
+priv fn bake_bomb() -> Sprite {
+    let b = Bake.new(26, 26, 81)
+    b.ball(13.0, 13.0, 0.0, 7.4, 7.4, 9.0, MAT_FOE_HULL)
+    b.limb(4.0, 4.0, 1.4, 22.0, 22.0, 1.4, 9.0, MAT_GUNMETAL)
+    b.limb(22.0, 4.0, 1.4, 4.0, 22.0, 1.4, 9.0, MAT_GUNMETAL)
+    b.ball(13.0, 13.0, 9.0, 3.4, 3.4, 3.0, MAT_HAZARD)
+    b.ball(13.0, 13.0, 12.0, 1.4, 1.4, 1.4, MAT_AMBER)
+    b.finish(OUTLINE)
+}
+
+/// The cap of a nuclear cloud, looking straight down into it: a ring of boiling smoke with fire in the seams.
+priv fn bake_plume() -> Sprite {
+    let b = Bake.new(110, 110, 82)
+    b.rim = 0xFF7020
+    b.ball(55.0, 55.0, -6.0, 38.0, 38.0, 9.0, MAT_LAVA)
+    for ring in 0..4i32 {
+        let n = 9 + ring * 9
+        let out = 11.0 + ring.to_f32() * 10.6
+        for i in 0..n {
+            let a = i.to_f32() * 6.2832 / n.to_f32() + hash_unit(i, ring, 83) * 0.4
+            let r = 4.4 + hash_unit(i, ring + 5, 83) * 5.4
+            let q = out + (hash_unit(i, ring + 9, 83) - 0.5) * 7.0
+            b.ball(55.0 + std.f32.cos(a) * q, 55.0 + std.f32.sin(a) * q, match ring { 0 => -1.0, 1 => 7.0, 2 => 6.0, _ => 0.0 }, r, r * 0.94, r, MAT_SMOKE)
+        }
+    }
+    b.finish(0)
+}
+
+/// The same from the ground, far away.
+priv fn bake_mushroom() -> Sprite {
+    let b = Bake.new(150, 150, 84)
+    b.rim = 0xFF7020
+    b.limb(75.0, 60.0, 12.0, 75.0, 140.0, 7.0, 0.0, MAT_LAVA)
+    for i in 0..78i32 {
+        let y = 56.0 + i.to_f32() * 1.13
+        let wide = 15.0 - i.to_f32() * 0.09 + std.f32.max(i.to_f32() - 57.0, 0.0) * 1.2
+        let r = 3.6 + hash_unit(i, 1, 85) * 3.6
+        b.ball(75.0 + (hash_unit(i, 2, 85) - 0.5) * wide * 2.0, y, 6.0, r, r * 0.9, r, MAT_SMOKE)
+    }
+    // The skirt, then the cap
+    b.ball(75.0, 70.0, -4.0, 38.0, 6.0, 5.0, MAT_SMOKE)
+    b.ball(75.0, 41.0, 0.0, 48.0, 21.0, 12.0, MAT_LAVA)
+    for i in 0..120i32 {
+        let a = hash_unit(i, 3, 85) * 6.2832
+        let q = std.f32.sqrt(hash_unit(i, 4, 85))
+        let r = 4.4 + hash_unit(i, 5, 85) * 7.0
+        let y = 36.0 + std.f32.sin(a) * q * 21.0
+        b.ball(75.0 + std.f32.cos(a) * q * 52.0, y, 10.0 + (36.0 - y) * 0.2, r, r * 0.9, r, MAT_SMOKE)
+    }
+    b.finish(0)
+}
+
+pub fn bake_art() -> Art {
+    let foes: Vec<Sprite> = []
+    for kind in 0..FOE_KINDS {
+        for f in 0..FRAMES { foes.push(bake_foe(kind, f)) }
+    }
+    let gibs: Vec<Sprite> = []
+    for k in 0..8u32 { gibs.push(bake_gib(k)) }
+    let organs: Vec<Sprite> = []
+    for k in 0..5u32 { organs.push(bake_organ(k, 0xFFFFF0C8)) }
+    let props: Vec<Sprite> = []
+    for k in 0..WORLDS * 6 { props.push(bake_roof(k)) }
+    Art { ship: bake_ship(Organs {}), foes: move foes, gibs: move gibs, organs: move organs, props: move props, canister: bake_canister(), heart: bake_organ(ORGAN_HEART, OUTLINE), walkers: bake_walkers(), bomb: bake_bomb(), plume: bake_plume(), mushroom: bake_mushroom(), nyx: bake_nyx(), saint_asleep: bake_saint(false), saint_awake: bake_saint(true), clinic: bake_clinic(), hero: bake_ship_frame(Organs {}, 0, 3.2), title_eye: bake_iron_eye(0.0, false, 1.18), parts: bake_parts(), logo: bake_logo() }
+}

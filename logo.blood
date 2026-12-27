@@ -1,0 +1,230 @@
+/// The title, on one line: heavy slanted letters cut from plate that has seen use. Polished along the top,
+/// then a hard horizon, then darker steel; scratched, riveted, rusted where water sits. RUN is painted red,
+/// and the paint is chipping. Blood runs off the lower edges.
+namespace bloodrun
+
+pub struct Logo {
+    pub sprite: Sprite
+    /// Which pixels are the front, where a dull light passes over.
+    front: Vec<u8>
+    /// Where blood can hang from: device positions on the letters' lower edges.
+    pub lips: Vec<(i32, i32)>
+}
+
+priv const LOGO_W: i32 = 768
+priv const LOGO_H: i32 = 214
+priv const BEVEL: f32 = 4.5
+/// How many layers deep the letters go.
+priv const LAYERS: i32 = 22
+/// How far the letters lean: units to the right for each unit up.
+priv const SLANT: f32 = 0.23
+
+/// A box with round corners of radius `l` on its left side and `r` on its right.
+priv fn slab(x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, l: f32, r: f32) -> bool {
+    if x < x0 || x > x1 || y < y0 || y > y1 { return false }
+    let left = x < (x0 + x1) * 0.5
+    let k = if left { l } else { r }
+    let dx = if left { x0 + k - x } else { x - x1 + k }
+    let dy = std.f32.max(y0 + k - y, y - y1 + k)
+    dx <= 0.0 || dy <= 0.0 || dx * dx + dy * dy <= k * k
+}
+
+/// Whether (x, y) is inside a letter: tall, narrow and heavy, 14 units high and about 7 wide, with slits for
+/// holes.
+priv fn in_letter(ch: u8, x: f32, y: f32) -> bool {
+    match ch {
+        'B' => (slab(x, y, 0.0, 0.0, 7.0, 7.3, 0.0, 1.9) || slab(x, y, 0.0, 6.7, 7.2, 14.0, 0.0, 2.0))
+            && !slab(x, y, 2.9, 2.5, 4.3, 5.7, 0.0, 0.6) && !slab(x, y, 2.9, 8.3, 4.4, 11.5, 0.0, 0.6)
+        'L' => slab(x, y, 0.0, 0.0, 2.9, 14.0, 0.0, 0.0) || slab(x, y, 0.0, 11.1, 5.9, 14.0, 0.0, 0.0)
+        'O' => slab(x, y, 0.0, 0.0, 7.2, 14.0, 2.7, 2.7) && !slab(x, y, 2.85, 2.7, 4.35, 11.3, 0.7, 0.7)
+        'D' => slab(x, y, 0.0, 0.0, 7.2, 14.0, 0.0, 2.8) && !slab(x, y, 2.9, 2.5, 4.35, 11.5, 0.0, 0.7)
+        'R' => {
+            let head = slab(x, y, 0.0, 0.0, 7.0, 8.4, 0.0, 2.0) && !slab(x, y, 2.9, 2.5, 4.2, 6.0, 0.0, 0.6)
+            let leg = y >= 7.4 && x >= 3.9 + (y - 8.0) * 0.06 && x <= 6.8 + (y - 8.0) * 0.07
+            head || slab(x, y, 0.0, 0.0, 2.9, 14.0, 0.0, 0.0) || leg
+        }
+        'U' => slab(x, y, 0.0, -4.0, 7.2, 14.0, 2.6, 2.6) && y >= 0.0 && !(slab(x, y, 2.85, -3.0, 4.35, 11.3, 0.7, 0.7))
+        'N' => {
+            let slash = x > (y - 1.0) * 0.3 + 0.6 && x < (y + 1.0) * 0.3 + 3.4
+            slab(x, y, 0.0, 0.0, 7.5, 14.0, 0.0, 0.0) && (x < 2.6 || x > 4.9 || slash)
+        }
+        _ => false
+    }
+}
+
+/// Bare plate, `t` down the letter, 0 to 1: a pale sky, a hard horizon, and the floor below it.
+priv fn plate_ramp(t: f32) -> u32 {
+    if t < 0.47 { return mix_rgb(0xFFF4F6F8, 0xFFB4BAC4, weight(t / 0.47)) }
+    if t < 0.50 { return mix_rgb(0xFF6A7280, 0xFF4E5664, weight((t - 0.47) / 0.03)) }
+    mix_rgb(0xFF5E6674, 0xFFC8CED6, weight((t - 0.50) / 0.5))
+}
+
+/// Red enamel over the same plate.
+priv fn paint_ramp(t: f32) -> u32 {
+    if t < 0.47 { return mix_rgb(0xFFFF5A5A, 0xFFE02A38, weight(t / 0.47)) }
+    if t < 0.50 { return mix_rgb(0xFF8A1020, 0xFF780C1C, weight((t - 0.47) / 0.03)) }
+    mix_rgb(0xFF900F20, 0xFFE83444, weight((t - 0.50) / 0.5))
+}
+
+/// Each letter with its left edge, in units, and whether it is painted.
+priv const PLACES: [(u8, f32, bool); 8] = [
+    (66, 0.0, false), (76, 7.55, false), (79, 13.35, false), (79, 20.9, false), (68, 28.45, false), (82, 38.4, true), (85, 45.75, true), (78, 53.3, true),
+]
+priv const UNIT: f32 = 10.9
+priv const LEFT: f32 = 28.0
+priv const TOP: f32 = 16.0
+
+pub fn bake_logo() -> Logo {
+    let n = (LOGO_W * LOGO_H).to_u64()
+    // Distance from each front pixel to the letter's edge, found with two sweeps
+    let dist: Vec<f32> = Vec.filled(n, 0.0)
+    let down: Vec<f32> = Vec.filled(n, 0.0)
+    let painted: Vec<u8> = Vec.filled(n, 0)
+    for p in PLACES {
+        for y in TOP.to_i32()..(TOP + UNIT * 14.0).to_i32() + 1 {
+            let v = (y.to_f32() + 0.5 - TOP) / UNIT
+            let lean = (14.0 - v) * SLANT
+            let from = LEFT + (p.1 + lean) * UNIT
+            for x in std.num.max(from.to_i32() - 2, 0)..std.num.min((from + UNIT * 8.0).to_i32(), LOGO_W) {
+                if in_letter(p.0, (x.to_f32() + 0.5 - from) / UNIT, v) {
+                    let i = (y * LOGO_W + x).to_u64()
+                    dist[i] = 999.0
+                    down[i] = v / 14.0
+                    painted[i] = if p.2 { 1 } else { 0 }
+                }
+            }
+        }
+    }
+    for y in 1..LOGO_H - 1 {
+        for x in 1..LOGO_W - 1 {
+            let i = (y * LOGO_W + x).to_u64()
+            let w = LOGO_W.to_u64()
+            if dist[i] > 0.0 { dist[i] = std.f32.min(dist[i], std.f32.min(std.f32.min(dist[i - 1], dist[i - w]) + 1.0, std.f32.min(dist[i - w - 1], dist[i - w + 1]) + 1.414)) }
+        }
+    }
+    for yy in 1..LOGO_H - 1 {
+        for xx in 1..LOGO_W - 1 {
+            let i = ((LOGO_H - 1 - yy) * LOGO_W + LOGO_W - 1 - xx).to_u64()
+            let w = LOGO_W.to_u64()
+            if dist[i] > 0.0 { dist[i] = std.f32.min(dist[i], std.f32.min(std.f32.min(dist[i + 1], dist[i + w]) + 1.0, std.f32.min(dist[i + w + 1], dist[i + w - 1]) + 1.414)) }
+        }
+    }
+    let out: Vec<u32> = Vec.filled(n, 0)
+    // The sides: copies of the letters stepped down and to the left, rough iron with a rusty lip
+    for k in 0..LAYERS {
+        let deep = LAYERS - k
+        let near = k.to_f32() / LAYERS.to_f32()
+        for y in 0..LOGO_H {
+            for x in 0..LOGO_W {
+                let sx = x + deep * 2 / 3
+                let sy = y - deep
+                if sx > 0 && sy > 0 && sx < LOGO_W - 1 && sy < LOGO_H - 1 {
+                    let j = (sy * LOGO_W + sx).to_u64()
+                    if dist[j] > 0.0 && dist[j] < 3.0 {
+                        let grit = cloud_noise(sx.to_f32() * 0.09, y.to_f32() * 0.05, 5, 3)
+                        let col = mix_rgb(0xFF07060A, 0xFF4A4650, weight(near * 0.8 * grit + 0.06))
+                        if grit > 0.54 { col = mix_rgb(col, 0xFF6A3018, weight((grit - 0.54) * 4.0 * near)) }
+                        if k == LAYERS - 1 { col = mix_rgb(col, 0xFF000000, 120) }
+                        out[(y * LOGO_W + x).to_u64()] = 0xFF000000 | col
+                    }
+                }
+            }
+        }
+    }
+    let front: Vec<u8> = Vec.filled(n, 0)
+    let lips: Vec<(i32, i32)> = []
+    for y in 1..LOGO_H - 1 {
+        for x in 1..LOGO_W - 1 {
+            let i = (y * LOGO_W + x).to_u64()
+            let d = dist[i]
+            if d > 0.0 {
+                let w = LOGO_W.to_u64()
+                front[i] = 1
+                let nx = std.f32.clamp(dist[i - 1] - dist[i + 1], -2.0, 2.0) * 0.5
+                let ny = std.f32.clamp(dist[i - w] - dist[i + w], -2.0, 2.0) * 0.5
+                let fx = x.to_f32()
+                let fy = y.to_f32()
+                let paint = painted[i] == 1
+                // Wear: broad dirt, fine brushing along the plate, and rust that gathers low and at the edges
+                let dirt = cloud_noise(fx * 0.022, fy * 0.03, 34, 4)
+                let brush = (hash_unit(x / 13, y, 7) - 0.5) * 0.10
+                let t = std.f32.clamp(down[i] + brush * 0.25, 0.0, 1.0)
+                let flake = cloud_noise(fx * 0.075, fy * 0.075, 35, 3) + (if d < 7.0 { (7.0 - d) * 0.022 } else { 0.0 })
+                let bare = paint && flake > 0.62
+                let col = if paint && !bare { paint_ramp(t) } else { plate_ramp(t) }
+                if bare { col = scale_rgb(col, 170) | 0xFF000000 }
+                if paint && flake > 0.59 && flake <= 0.62 { col = 0xFF4A0810 }
+                col = mix_rgb(col, 0xFF14141A, weight(std.f32.clamp((dirt - 0.42) * 1.9, 0.0, 0.62)))
+                col = scale_rgb(col, (236.0 + brush * 260.0).to_u32()) | 0xFF000000
+                // Rust, and the streaks it cries down the plate
+                let rust = cloud_noise(fx * 0.05, fy * 0.05, 36, 4) + down[i] * 0.10
+                if rust > 0.63 { col = mix_rgb(col, mix_rgb(0xFF7A3414, 0xFF3A1408, weight(smooth_noise(fx * 0.3, fy * 0.3, 37))), weight(std.f32.min((rust - 0.63) * 7.0, 0.8))) }
+                let streak = smooth_noise(fx * 0.21, 3.0, 38)
+                if streak > 0.86 && fy > TOP + 40.0 { col = mix_rgb(col, 0xFF4A200E, weight((streak - 0.86) * 3.4 * down[i])) }
+                // Seams between plates, with rivets beside them
+                let lean_x = fx + fy * SLANT
+                let seam = std.f32.rem_euclid(lean_x, 118.0)
+                if seam < 1.6 && d > BEVEL { col = 0xFF17171E } else if seam < 2.8 && d > BEVEL { col = add_rgb(col, 0x00282828) }
+                let ru = std.f32.rem_euclid(lean_x, 59.0) - 9.0
+                let rv = std.f32.rem_euclid(fy - TOP, 38.0) - 19.0
+                let stud = std.f32.hypot(ru, rv)
+                if d > 7.0 { if stud < 2.6 { col = if ru + rv < 0.0 { 0xFFE4E6EA } else { 0xFF6A6E78 } } else if stud < 3.9 { col = 0xFF1C1C22 } }
+                // Gouges
+                let gouge = crease_noise(fx * 0.011 + fy * 0.006, fy * 0.045 - fx * 0.012, 33)
+                if gouge > 0.9945 && dirt > 0.5 { col = if gouge > 0.9975 { 0xFFE0E2E6 } else { 0xFF2A2A30 } }
+                if d < BEVEL {
+                    // A narrow bevel, knocked about: bright where the light falls, chipped where things hit it
+                    let lit = - nx * 0.5 - ny * 0.85
+                    let chip = cloud_noise(fx * 0.16, fy * 0.16, 39, 2)
+                    if chip > 0.64 { col = 0xFF2A2628 } else if lit > 0.0 { col = mix_rgb(col, 0xFFFFFFFF, weight(lit * 0.75)) } else { col = mix_rgb(col, 0xFF060508, weight(- lit * 0.85)) }
+                }
+                out[i] = 0xFF000000 | col
+                if dist[i + w] <= 0.0 && x % 13 == 5 && hash_unit(x, y, 9) > 0.42 { lips.push((x, y)) }
+            }
+        }
+    }
+    Logo { sprite: Sprite { w: LOGO_W, h: LOGO_H, px: move out }, front: move front, lips: move lips }
+}
+
+/// Draws the logo with its top at device row `top`: a glow behind, a gleam sweeping across, blood falling.
+pub fn draw_logo(l: Logo, mut c: Canvas, top: i32, time: f32) {
+    let sweep = std.f32.rem_euclid(time * 420.0, 2100.0) - 200.0
+    let flick: f32 = if hash_unit((time * 11.0).to_i32(), 1, 6) > 0.94 { 0.5 } else { 1.0 }
+    c.glow(192.0, top.to_f32() / 2.0 + 48.0, 190.0, 0xFF501028, 0.7 * flick)
+    for y in std.num.max(0, c.top - top)..std.num.min(LOGO_H, c.low - top) {
+        for x in 0..LOGO_W {
+            let i = (y * LOGO_W + x).to_u64()
+            let p = l.sprite.px[i]
+            if p != 0 {
+                if l.front[i] == 1 {
+                    let off = std.f32.abs(x.to_f32() + y.to_f32() * 0.6 - sweep)
+                    if off < 34.0 { p = add_rgb(p, scale_rgb(0xFFFFFFFF, weight((1.0 - off / 34.0) * 0.32))) }
+                }
+                c.px[c.index(x, y + top)] = p
+            }
+        }
+    }
+    for i in 0..l.lips.len() {
+        let lip = l.lips[i]
+        let h = hash_unit(i.to_i32(), 3, 14)
+        let x = lip.0.to_f32() / 2.0
+        let y = (lip.1 + top).to_f32() / 2.0
+        let turn = std.f32.fract(time * (0.11 + h * 0.13) + h * 7.0)
+        // A bead swells at the edge, stretches on a thread, lets go and falls
+        let r = 1.0 + h * 1.5
+        let hang = std.f32.min(turn / 0.6, 1.0)
+        let long = hang * hang * (3.0 + h * 13.0)
+        let let_go = turn > 0.6
+        let keep = if let_go { std.f32.max(1.0 - (turn - 0.6) * 3.0, 0.25) } else { 1.0 }
+        for k in 0..(long * keep * 2.0).to_i32() {
+            let thin = r * (0.62 - 0.3 * k.to_f32() / (long * 2.0 + 1.0))
+            c.disc(x, y + k.to_f32() * 0.5, std.f32.max(thin, 0.5), 0xFF8A0610, 256)
+        }
+        if let_go {
+            let t = (turn - 0.6) / (0.11 + h * 0.13)
+            c.blood_drop(x, y + long + t * t * 130.0, 0.0, t * 260.0, r)
+        } else {
+            c.blood_drop(x, y + long, 0.0, 20.0, r * (0.6 + hang * 0.5))
+        }
+    }
+}

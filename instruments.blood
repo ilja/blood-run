@@ -1,0 +1,801 @@
+/// The live band: streaming synth voices, drums, sidechain pump, stereo echo, hall reverb and reactive filters.
+/// Everything runs sample-by-sample at 32 kHz with zero pre-rendered song buffers.
+namespace bloodrun
+
+pub const MUSIC_RATE: f32 = 32000.0
+
+pub const BUS_DRUMS: u8 = 0
+pub const BUS_BASS: u8 = 1
+pub const BUS_SYNTHS: u8 = 2
+pub const BUS_LEAD: u8 = 3
+
+pub const EV_TONE: u8 = 0
+pub const EV_GUITAR: u8 = 1
+pub const EV_BELL: u8 = 2
+pub const EV_KICK: u8 = 3
+pub const EV_SNARE: u8 = 4
+pub const EV_METAL: u8 = 5
+pub const EV_TOM: u8 = 6
+pub const EV_HEARTBEAT: u8 = 7
+pub const EV_ANVIL: u8 = 8
+
+/// Left and right gain for `pan`, -1 to 1, at equal loudness.
+priv fn pan_gains(pan: f32) -> (f32, f32) {
+    let a = (std.f32.clamp(pan, -1.0, 1.0) + 1.0) * 0.7854
+    (std.f32.cos(a) * 1.414, std.f32.sin(a) * 1.414)
+}
+
+pub fn note_hz(midi: f32) -> f32 { 440.0 * std.f32.exp2((midi - 69.0) / 12.0) }
+
+/// A synth patch. Times are seconds, `cut` is the filter's resting place in hertz.
+@derive(Copy)
+pub struct Tone {
+    /// Detuned saws, 1 to 3, `cents` apart and spread `width` across the stereo field.
+    pub saws: u32 = 2
+    pub cents: f32 = 8.0
+    pub width: f32 = 0.0
+    /// 0 is all saw, 1 is a hollow pulse.
+    pub pulse: f32 = 0.0
+    pub sub: f32 = 0.0
+    pub cut: f32 = 1200.0
+    /// The filter opens this many octaves on each note and falls back over `sweep_s`.
+    pub sweep: f32 = 1.0
+    pub sweep_s: f32 = 0.15
+    /// Resonance: 0.7 is flat, 5 squelches.
+    pub q: f32 = 0.8
+    pub attack: f32 = 0.004
+    pub decay: f32 = 0.2
+    pub sustain: f32 = 0.6
+    pub release: f32 = 0.05
+    pub drive: f32 = 1.0
+    /// Vibrato in cents. It arrives late, the way a player adds it.
+    pub vibrato: f32 = 0.0
+    /// Slides up from this many semitones below.
+    pub scoop: f32 = 0.0
+}
+
+/// One scheduled note or drum hit in a looping `Score`.
+@derive(Copy)
+pub struct NoteEvent {
+    pub beat: f32
+    pub bus: u8
+    pub fury: bool
+    pub kind: u8
+    /// Beats for Tone/Guitar; seconds for Bell/Snare/Metal; Hz for Tom.
+    pub hold: f32
+    pub midi: f32 = 0.0
+    pub gain: f32 = 0.0
+    pub pan: f32 = 0.0
+    /// Open flag (> 0.5) for Guitar; FM ratio for Bell.
+    pub aux: f32 = 0.0
+    pub tone_idx: u32 = 0
+}
+
+/// A lightweight event-based song score. Composing one takes microseconds and kilobytes.
+pub struct Score {
+    pub bpm: f32
+    pub bars: u32
+    pub hall: f32
+    pub rain: bool
+    pub has_fury: bool
+    pub calm_gain: f32
+    pub fury_gain: f32
+    pub tones: Vec<Tone>
+    pub events: Vec<NoteEvent>
+}
+
+/// Live gameplay signals that shape the music in real time.
+@derive(Copy)
+pub struct MusicMood {
+    /// 0..1 combat intensity (bullets, enemies, boss phase 2): opens filters, adds grit, pushes tempo.
+    pub danger: f32 = 0.0
+    /// 0..1 muffled state (paused, dying, game over): rolls master low-pass down.
+    pub muffled: f32 = 0.0
+    /// 0..1 slow motion: slows tempo and pitch together.
+    pub slow: f32 = 0.0
+    /// 0..1 recent ship hit: brief filter dip and detune shiver.
+    pub hurt: f32 = 0.0
+    /// 0..1 low health urgency (< 35 life): drives a live heartbeat under the mix.
+    pub low_life: f32 = 0.0
+    /// Current kill chain: at >= 6, weaves high harmonic sparkles into off-beats.
+    pub chain: u32 = 0
+    /// Blood meter full: subtle bell shimmer on bar downbeats.
+    pub nova_ready: bool = false
+    /// 0..1 boss low-HP desperation: extra tempo push.
+    pub boss_rage: f32 = 0.0
+    /// True during Victory (E major); false elsewhere (E minor).
+    pub major: bool = false
+}
+
+/// A saw without the harsh fold-over of a naive one. `t` is the phase, `dt` its step.
+@inline
+priv fn saw(t: f32, dt: f32) -> f32 {
+    let v = 2.0 * t - 1.0
+    if t < dt {
+        let x = t / dt
+        v - (x + x - x * x - 1.0)
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt
+        v - (x * x + x + x + 1.0)
+    } else { v }
+}
+
+@inline
+priv fn wrap_phase(p: f32) -> f32 { if p >= 1.0 { p - 1.0 } else { p } }
+
+/// One active streaming instrument voice.
+@derive(Copy)
+priv struct SynthVoice {
+    kind: u8
+    bus: u8
+    fury: bool
+    ear: u8 = 0
+    delay: u32 = 0
+    i: u64 = 0
+    len: u64 = 0
+    hold_s: f32 = 0.0
+    hz: f32 = 0.0
+    gain: f32 = 0.0
+    gl: f32 = 1.0
+    gr: f32 = 1.0
+    aux: f32 = 0.0
+    tone: Tone = Tone {}
+    phase: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    step: [f32; 3] = [0.0, 0.0, 0.0]
+    a1: f32 = 0.0
+    a2: f32 = 0.0
+    a3: f32 = 0.0
+    s1: f32 = 0.0
+    s2: f32 = 0.0
+    s3: f32 = 0.0
+    s4: f32 = 0.0
+    rng: Rng = Rng { state: 1 }
+}
+
+priv const MAX_MUSIC_VOICES: u64 = 56
+priv const ECHO_MAX: u64 = 32000
+priv const HALL_SIZES: [u64; 4] = [1423, 1777, 2137, 2521]
+
+/// Stereo ping-pong echo for the lead bus.
+priv struct MusicEcho {
+    back_l: Vec<f32>
+    back_r: Vec<f32>
+    gap: u64
+    j: u64
+    dull_l: f32
+    dull_r: f32
+}
+
+priv fn MusicEcho.new() -> MusicEcho {
+    MusicEcho { back_l: Vec.filled(ECHO_MAX, 0.0), back_r: Vec.filled(ECHO_MAX, 0.0), gap: 12000, j: 0, dull_l: 0.0, dull_r: 0.0 }
+}
+
+priv fn MusicEcho.reset(mut e: MusicEcho, bpm: f32) {
+    let beat_samples = 60.0 / std.f32.max(bpm, 40.0) * MUSIC_RATE
+    e.gap = std.num.clamp((beat_samples * 0.75).to_u64(), 1000, ECHO_MAX - 1)
+    e.j = 0
+    e.dull_l = 0.0
+    e.dull_r = 0.0
+    for i in 0..e.gap {
+        e.back_l[i] = 0.0
+        e.back_r[i] = 0.0
+    }
+}
+
+@inline
+priv fn MusicEcho.pass(mut e: MusicEcho, l: f32, r: f32) -> (f32, f32) {
+    let el = e.back_l[e.j]
+    let er = e.back_r[e.j]
+    e.dull_l += (el - e.dull_l) * 0.45
+    e.dull_r += (er - e.dull_r) * 0.45
+    e.back_l[e.j] = (l + r) * 0.5 + e.dull_r * 0.36
+    e.back_r[e.j] = e.dull_l * 1.0
+    e.j += 1
+    if e.j >= e.gap { e.j = 0 }
+    (l + el * 0.3, r + er * 0.3)
+}
+
+/// Four-line feedback delay hall reverb for synths and lead.
+priv struct MusicHall {
+    lines: Vec<Vec<f32>>
+    at: [u64; 4]
+    dull: [f32; 4]
+    keep: [f32; 4]
+    rumble: f32
+}
+
+priv fn MusicHall.new() -> MusicHall {
+    let lines: Vec<Vec<f32>> = []
+    let keep: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for v in 0..4u64 {
+        lines.push(Vec.filled(HALL_SIZES[v], 0.0))
+        keep[v] = std.f32.exp(-6.9 * HALL_SIZES[v].to_f32() / (2.5 * MUSIC_RATE))
+    }
+    MusicHall { lines: move lines, at: [0, 0, 0, 0], dull: [0.0, 0.0, 0.0, 0.0], keep, rumble: 0.0 }
+}
+
+priv fn MusicHall.reset(mut h: MusicHall) {
+    for v in 0..4u64 {
+        h.at[v] = 0
+        h.dull[v] = 0.0
+        let n = HALL_SIZES[v]
+        for i in 0..n { h.lines[v][i] = 0.0 }
+    }
+    h.rumble = 0.0
+}
+
+@inline
+priv fn MusicHall.pass(mut h: MusicHall, l: f32, r: f32, wet: f32) -> (f32, f32) {
+    let input = (l + r) * 0.35
+    h.rumble += (input - h.rumble) * 0.03
+    let x = input - h.rumble
+    let sum: f32 = 0.0
+    for v in 0..4u64 {
+        h.dull[v] = h.dull[v] + (h.lines[v][h.at[v]] - h.dull[v]) * 0.55
+        sum += h.dull[v]
+    }
+    let out_l = (h.dull[0] - h.dull[2]) * wet
+    let out_r = (h.dull[1] - h.dull[3]) * wet
+    for v in 0..4u64 {
+        h.lines[v][h.at[v]] = x + (h.dull[v] - sum * 0.5) * h.keep[v]
+        h.at[v] = if h.at[v] + 1 == HALL_SIZES[v] { 0 } else { h.at[v] + 1 }
+    }
+    (out_l, out_r)
+}
+
+/// Real-time streaming music player: sequences one `Score` on demand and synthesizes every sample live.
+pub struct MusicEngine {
+    pub score: Score
+    voices: Vec<SynthVoice>
+    echo: MusicEcho
+    hall: MusicHall
+    /// Current position in beats within `[0, total_beats)`.
+    pub beat: f64
+    /// Index of the next event in `score.events` to trigger.
+    ev_idx: u64
+    /// Last 16th-note step index processed for live reactive accents.
+    last_sixteenth: i64
+    /// Seconds since last kick (for sidechain pumping).
+    pump_t: f32
+    /// Brighten filter state (matches offline `brighten(0.75)`).
+    low: [f32; 2]
+    rumble: [f32; 2]
+    /// Master reactive 2-pole low-pass filter state (for pause/hurt muffling).
+    muf_l: f32
+    muf_r: f32
+    muf2_l: f32
+    muf2_r: f32
+    /// Rain noise state (for title/noir).
+    rain_rng: Rng
+    rain_l: f32
+    rain_r: f32
+    rain_phase: f32
+    /// Live reactive smoothed parameters.
+    sm_danger: f32
+    sm_muffled: f32
+    sm_hurt: f32
+    sm_tempo: f32
+    /// Low-life heartbeat timer (seconds).
+    heart_wait: f32
+    /// Sample counter for deterministic per-hit seeding.
+    clock: u32
+}
+
+pub fn MusicEngine.new(move score: Score) -> MusicEngine {
+    let echo = MusicEcho.new()
+    echo.reset(score.bpm)
+    MusicEngine {
+        score: move score
+        voices: Vec.with_capacity(MAX_MUSIC_VOICES)
+        echo: move echo
+        hall: MusicHall.new()
+        beat: 0.0
+        ev_idx: 0
+        last_sixteenth: -1
+        pump_t: 1.0
+        low: [0.0, 0.0]
+        rumble: [0.0, 0.0]
+        muf_l: 0.0
+        muf_r: 0.0
+        muf2_l: 0.0
+        muf2_r: 0.0
+        rain_rng: Rng { state: 77 }
+        rain_l: 0.0
+        rain_r: 0.0
+        rain_phase: 0.0
+        sm_danger: 0.0
+        sm_muffled: 0.0
+        sm_hurt: 0.0
+        sm_tempo: 1.0
+        heart_wait: 0.0
+        clock: 1
+    }
+}
+
+/// Switches to a freshly composed `Score`, resetting sequencer and tails cleanly.
+pub fn MusicEngine.load(mut e: MusicEngine, move score: Score) {
+    e.echo.reset(score.bpm)
+    e.hall.reset()
+    e.score = move score
+    e.voices.clear()
+    e.beat = 0.0
+    e.ev_idx = 0
+    e.last_sixteenth = -1
+    e.pump_t = 1.0
+    e.low = [0.0, 0.0]
+    e.rumble = [0.0, 0.0]
+    e.muf_l = 0.0
+    e.muf_r = 0.0
+    e.muf2_l = 0.0
+    e.muf2_r = 0.0
+    e.rain_l = 0.0
+    e.rain_r = 0.0
+    e.rain_phase = 0.0
+}
+
+priv fn MusicEngine.push_voice(mut e: MusicEngine, v: SynthVoice) {
+    if e.voices.len() >= MAX_MUSIC_VOICES {
+        // Steal the oldest voice so new attacks always land
+        let oldest: u64 = 0
+        let best_i: u64 = 0
+        for idx in 0..e.voices.len() {
+            if e.voices[idx].i > best_i {
+                best_i = e.voices[idx].i
+                oldest = idx
+            }
+        }
+        e.voices[oldest] = v
+    } else {
+        e.voices.push(v)
+    }
+}
+
+priv fn MusicEngine.spawn_event(mut e: MusicEngine, ev: NoteEvent, beat_s: f32, fury_gain: f32) {
+    if ev.fury && fury_gain <= 0.002 { return }
+    let seed = e.clock
+    e.clock += 1
+    match ev.kind {
+        0 => {
+            // EV_TONE
+            let p = e.score.tones[ev.tone_idx.to_u64()]
+            let hold_s = ev.hold * beat_s
+            let len = ((hold_s + p.release * 4.0) * MUSIC_RATE).to_u64()
+            if len == 0 { return }
+            let (gl, gr) = pan_gains(ev.pan)
+            let phase: [f32; 4] = [hash_unit(seed.to_i32(), 1, 7), hash_unit(seed.to_i32(), 2, 7), hash_unit(seed.to_i32(), 3, 7), 0.0]
+            e.push_voice(SynthVoice {
+                kind: EV_TONE, bus: ev.bus, fury: ev.fury, len, hold_s
+                hz: note_hz(ev.midi), gain: ev.gain, gl, gr, tone: p, phase
+            })
+        }
+        1 => {
+            // EV_GUITAR: two ears, right ear delayed 190 samples
+            let hold_s = ev.hold * beat_s
+            let len = ((hold_s + 0.06) * MUSIC_RATE).to_u64()
+            if len == 0 { return }
+            for ear in 0..2u8 {
+                let off = 1.0 + (if ear == 0 { -0.0021 } else { 0.0024 })
+                let f = note_hz(ev.midi) * off / MUSIC_RATE
+                let a = hash_unit(seed.to_i32(), ear.to_i32(), 11)
+                e.push_voice(SynthVoice {
+                    kind: EV_GUITAR, bus: ev.bus, fury: ev.fury, ear, delay: if ear == 0 { 0 } else { 190 }
+                    len, hold_s, hz: f, gain: ev.gain, aux: ev.aux, phase: [a, 0.3, 0.6, 0.0]
+                })
+            }
+        }
+        2 => {
+            // EV_BELL
+            let len = (ev.hold * MUSIC_RATE).to_u64()
+            if len == 0 { return }
+            let (gl, gr) = pan_gains(ev.pan)
+            e.push_voice(SynthVoice {
+                kind: EV_BELL, bus: ev.bus, fury: ev.fury, len, hold_s: ev.hold
+                hz: note_hz(ev.midi) / MUSIC_RATE * 6.2832, gain: ev.gain, gl, gr, aux: ev.aux
+            })
+        }
+        3 => {
+            // EV_KICK
+            if !ev.fury || fury_gain > 0.35 { e.pump_t = 0.0 }
+            e.push_voice(SynthVoice {
+                kind: EV_KICK, bus: ev.bus, fury: ev.fury, len: (0.26 * MUSIC_RATE).to_u64(), gain: ev.gain
+            })
+        }
+        4 => {
+            // EV_SNARE
+            let len = ((ev.hold + 0.05) * MUSIC_RATE).to_u64()
+            e.push_voice(SynthVoice {
+                kind: EV_SNARE, bus: ev.bus, fury: ev.fury, len, hold_s: ev.hold, gain: ev.gain
+                rng: Rng { state: seed * 2 + 77 }
+            })
+        }
+        5 => {
+            // EV_METAL
+            let len = (ev.hold * MUSIC_RATE).to_u64()
+            if len == 0 { return }
+            let (gl, gr) = pan_gains(ev.pan)
+            e.push_voice(SynthVoice {
+                kind: EV_METAL, bus: ev.bus, fury: ev.fury, len, hold_s: ev.hold, gain: ev.gain, gl, gr
+                phase: [0.1, 0.4, 0.7, 0.2], rng: Rng { state: seed * 2 + 5 }
+            })
+        }
+        6 => {
+            // EV_TOM
+            let (gl, gr) = pan_gains(ev.pan)
+            e.push_voice(SynthVoice {
+                kind: EV_TOM, bus: ev.bus, fury: ev.fury, len: (0.34 * MUSIC_RATE).to_u64(), hz: ev.hold, gain: ev.gain, gl, gr
+            })
+        }
+        7 => {
+            // EV_HEARTBEAT: two blows, 0.27 s apart
+            let gap = (0.27 * MUSIC_RATE).to_u32()
+            let len = (0.3 * MUSIC_RATE).to_u64()
+            e.push_voice(SynthVoice { kind: EV_HEARTBEAT, bus: ev.bus, fury: ev.fury, ear: 0, delay: 0, len, gain: ev.gain })
+            e.push_voice(SynthVoice { kind: EV_HEARTBEAT, bus: ev.bus, fury: ev.fury, ear: 1, delay: gap, len, gain: ev.gain * 0.72 })
+        }
+        _ => {
+            // EV_ANVIL
+            let (gl, gr) = pan_gains(ev.pan)
+            e.push_voice(SynthVoice {
+                kind: EV_ANVIL, bus: ev.bus, fury: ev.fury, len: (0.5 * MUSIC_RATE).to_u64(), gain: ev.gain, gl, gr
+            })
+        }
+    }
+}
+
+/// Triggers a live musical fill on big gameplay impacts (nova blast, boss limb torn off, boss death).
+pub fn MusicEngine.on_impact(mut e: MusicEngine, big: bool) {
+    let beat_samples = (60.0 / std.f32.max(e.score.bpm, 60.0) * MUSIC_RATE).to_u32()
+    let step = beat_samples / 4
+    // Crash cymbal immediately
+    let dur: f32 = if big { 1.4 } else { 0.65 }
+    let (gl, gr) = pan_gains(if big { 0.0 } else { 0.35 })
+    e.push_voice(SynthVoice {
+        kind: EV_METAL, bus: BUS_DRUMS, fury: false
+        len: (dur * MUSIC_RATE).to_u64()
+        hold_s: dur, gain: if big { 0.26 } else { 0.16 }, gl, gr
+        phase: [0.1, 0.4, 0.7, 0.2], rng: Rng { state: e.clock * 2 + 19 }
+    })
+    e.clock += 1
+    if big {
+        // Descending 3-tom fill locked to the current tempo
+        for t in 0..3u32 {
+            let (tl, tr) = pan_gains(t.to_f32() * 0.5 - 0.5)
+            e.push_voice(SynthVoice {
+                kind: EV_TOM, bus: BUS_DRUMS, fury: false, delay: (t + 1) * step
+                len: (0.34 * MUSIC_RATE).to_u64(), hz: 195.0 - t.to_f32() * 36.0, gain: 0.42, gl: tl, gr: tr
+            })
+        }
+    }
+}
+
+/// Steps one voice by one 32 kHz sample. Returns `(left, right)`.
+@inline
+priv fn step_voice(mut v: SynthVoice, cut_mult: f32, drive_mult: f32, detune_semis: f32) -> (f32, f32) {
+    if v.delay > 0 {
+        v.delay -= 1
+        return (0.0, 0.0)
+    }
+    let i = v.i
+    if i >= v.len { return (0.0, 0.0) }
+    v.i = i + 1
+    let s = i.to_f32() / MUSIC_RATE
+    match v.kind {
+        0 => {
+            // EV_TONE
+            let p = v.tone
+            let wide = p.width > 0.0 && p.saws > 1
+            if i % 16 == 0 {
+                let bend = detune_semis - p.scoop * std.f32.exp(-22.0 * s) + p.vibrato * 0.01 * std.f32.sin(s * 33.0) * std.f32.clamp((s - 0.22) * 3.0, 0.0, 1.0)
+                let f = v.hz * std.f32.exp2(bend / 12.0) / MUSIC_RATE
+                let apart = p.cents / 1200.0 * 0.6931
+                v.step = [f * (1.0 - apart), f * (1.0 + apart), f * (1.0 + apart * 0.17)]
+                let cut = std.f32.clamp(p.cut * cut_mult * std.f32.exp2(p.sweep * std.f32.exp(- s / p.sweep_s)), 40.0, 13000.0)
+                let g = std.f32.tan(3.14159 * cut / MUSIC_RATE)
+                v.a1 = 1.0 / (1.0 + g * (g + 1.0 / p.q))
+                v.a2 = g * v.a1
+                v.a3 = g * v.a2
+            }
+            let amp = if s < p.attack { s / p.attack } else { p.sustain + (1.0 - p.sustain) * std.f32.exp(- (s - p.attack) / p.decay) }
+            if s > v.hold_s { amp *= std.f32.exp(- (s - v.hold_s) / p.release) }
+            let level = 1.0 / p.saws.to_f32()
+            let left: f32 = 0.0
+            let right: f32 = 0.0
+            for k in 0..p.saws.to_u64() {
+                let x = saw(v.phase[k], v.step[k])
+                if p.pulse > 0.0 { x -= saw(wrap_phase(v.phase[k] + 0.36), v.step[k]) * p.pulse }
+                v.phase[k] = wrap_phase(v.phase[k] + v.step[k])
+                let side = if !wide || k == 2 { 0.0 } else if k == 0 { - p.width } else { p.width }
+                left += x * (1.0 - side)
+                right += x * (1.0 + side)
+            }
+            if p.sub > 0.0 {
+                v.phase[3] = wrap_phase(v.phase[3] + v.hz / MUSIC_RATE)
+                let low = std.f32.sin(v.phase[3] * 6.2832) * p.sub / level
+                left += low
+                right += low
+            }
+            left *= level
+            right *= level
+            let v3 = left - v.s2
+            let v1 = v.a1 * v.s1 + v.a2 * v3
+            let v2 = v.s2 + v.a2 * v.s1 + v.a3 * v3
+            v.s1 = 2.0 * v1 - v.s1
+            v.s2 = 2.0 * v2 - v.s2
+            left = v2
+            if wide {
+                let w3 = right - v.s4
+                let w1 = v.a1 * v.s3 + v.a2 * w3
+                let w2 = v.s4 + v.a2 * v.s3 + v.a3 * w3
+                v.s3 = 2.0 * w1 - v.s3
+                v.s4 = 2.0 * w2 - v.s4
+                right = w2
+            } else { right = left }
+            let drv = p.drive * drive_mult
+            if drv > 1.0 {
+                left = soft_clip(left * drv)
+                right = soft_clip(right * drv)
+            }
+            (left * amp * v.gain * v.gl, right * amp * v.gain * v.gr)
+        }
+        1 => {
+            // EV_GUITAR
+            let f = v.hz
+            let open = v.aux > 0.5
+            let mute = if open { 0.9 } else { 9.0 }
+            v.phase[0] = wrap_phase(v.phase[0] + f)
+            v.phase[1] = wrap_phase(v.phase[1] + f * 1.4983)
+            v.phase[2] = wrap_phase(v.phase[2] + f * 2.003)
+            let string = (saw(v.phase[0], f) + saw(v.phase[1], f * 1.4983) * 0.8 + saw(v.phase[2], f * 2.003) * 0.45) * std.f32.exp(- mute * s)
+            let amped = soft_clip(string * 5.5 * drive_mult + 0.25) - 0.24
+            let bite = std.f32.min((if open { 0.42 } else { 0.24 + 0.3 * std.f32.exp(-30.0 * s) }) * std.f32.min(cut_mult, 1.35), 0.78)
+            v.s1 += (amped - v.s1) * bite
+            v.s2 += (v.s1 - v.s2) * bite
+            v.s3 += (v.s2 - v.s3) * 0.016
+            let gate = std.f32.min(s * 500.0, 1.0) * std.f32.clamp((v.hold_s + 0.05 - s) * 28.0, 0.0, 1.0) * (if open { 1.0 } else { std.f32.exp(-5.0 * s) })
+            let x = (v.s2 - v.s3) * gate * v.gain
+            if v.ear == 0 { (x, x * 0.22) } else { (x * 0.22, x) }
+        }
+        2 => {
+            // EV_BELL
+            let x = i.to_f32()
+            let f = v.hz
+            let y = std.f32.sin(x * f + std.f32.sin(x * f * v.aux) * 2.4 * std.f32.exp(-7.0 * s)) * std.f32.exp(-4.5 * s / v.hold_s) * std.f32.min(s * 400.0, 1.0) * v.gain
+            (y * v.gl, y * v.gr)
+        }
+        3 => {
+            // EV_KICK
+            v.phase[0] += (47.0 + 120.0 * std.f32.exp(-34.0 * s) + 900.0 * std.f32.exp(-420.0 * s)) / MUSIC_RATE
+            let x = soft_clip(std.f32.sin(v.phase[0] * 6.2832) * 1.7) * std.f32.exp(-11.0 * s) * std.f32.min((0.26 - s) * 60.0, 1.0) * v.gain
+            (x, x)
+        }
+        4 => {
+            // EV_SNARE
+            let a = v.rng.signed()
+            let b = v.rng.signed()
+            v.s1 += (a - v.s1) * 0.62
+            v.s2 += (b - v.s2) * 0.62
+            v.s3 += (v.s1 - v.s3) * 0.09
+            v.s4 += (v.s2 - v.s4) * 0.09
+            let crack = std.f32.exp(-24.0 * s)
+            let wall = 0.34 * std.f32.min(s * 90.0, 1.0) * std.f32.clamp((v.hold_s - s) * 30.0, 0.0, 1.0)
+            let body = std.f32.sin(6.2832 * (196.0 * s - 1.2 * std.f32.exp(-40.0 * s))) * std.f32.exp(-19.0 * s) * 0.75
+            ((body + (v.s1 - v.s3) * (crack + wall)) * v.gain, (body + (v.s2 - v.s4) * (crack + wall)) * v.gain)
+        }
+        5 => {
+            // EV_METAL
+            let tones: [f32; 4] = [3170.0, 4370.0, 5230.0, 6710.0]
+            let x = v.rng.signed() * 0.8
+            for k in 0..4u64 {
+                v.phase[k] = wrap_phase(v.phase[k] + tones[k] / MUSIC_RATE)
+                x += if v.phase[k] < 0.5 { 0.2 } else { -0.2 }
+            }
+            v.s1 += (x - v.s1) * 0.7
+            let high = x - v.s1
+            v.s2 += (high - v.s2) * 0.6
+            let y = (high - v.s2 * 0.6) * std.f32.exp(-5.0 * s / v.hold_s) * v.gain
+            (y * v.gl, y * v.gr)
+        }
+        6 => {
+            // EV_TOM
+            v.phase[0] += v.hz * (1.0 + 0.55 * std.f32.exp(-20.0 * s)) / MUSIC_RATE
+            let x = soft_clip(std.f32.sin(v.phase[0] * 6.2832) * 1.5) * std.f32.exp(-8.0 * s) * std.f32.min((0.34 - s) * 40.0, 1.0) * v.gain
+            (x * v.gl, x * v.gr)
+        }
+        7 => {
+            // EV_HEARTBEAT
+            v.phase[0] += ((if v.ear == 0 { 52.0 } else { 45.0 }) + 34.0 * std.f32.exp(-26.0 * s)) / MUSIC_RATE
+            let x = std.f32.sin(v.phase[0] * 6.2832) * std.f32.min(s * 140.0, 1.0) * std.f32.exp(-13.0 * s) * v.gain
+            (x, x)
+        }
+        _ => {
+            // EV_ANVIL
+            let parts: [f32; 5] = [412.0, 787.0, 1163.0, 1931.0, 3017.0]
+            let x: f32 = 0.0
+            for k in 0..5u64 { x += std.f32.sin(6.2832 * parts[k] * s) * std.f32.exp(- (6.0 + k.to_f32() * 4.0) * s) }
+            x = soft_clip(x * 1.4) * std.f32.min((0.5 - s) * 20.0, 1.0) * v.gain
+            (x * v.gl, x * v.gr)
+        }
+    }
+}
+
+/// Renders one 32 kHz stereo sample of the live music, reacting to `mood`, `calm_gain` and `fury_gain`.
+pub fn MusicEngine.step(mut e: MusicEngine, mood: MusicMood, calm_gain: f32, fury_gain: f32) -> (f32, f32) {
+    // Smooth reactive parameters so nothing clicks
+    e.sm_danger += (mood.danger - e.sm_danger) * 0.0004
+    e.sm_muffled += (mood.muffled - e.sm_muffled) * 0.0008
+    e.sm_hurt += (mood.hurt - e.sm_hurt) * 0.0025
+    let tempo_to = 1.0 + std.f32.clamp(mood.danger * 0.03 + mood.boss_rage * 0.04, 0.0, 0.06)
+    e.sm_tempo += (tempo_to - e.sm_tempo) * 0.0002
+    let eff_bpm = e.score.bpm * e.sm_tempo
+    let beat_s = 60.0 / eff_bpm
+    let total_beats = (e.score.bars * 4).to_f64()
+
+    // Trigger all score events due at `e.beat`
+    let ev_len = e.score.events.len()
+    while e.ev_idx < ev_len && e.score.events[e.ev_idx].beat.to_f64() <= e.beat {
+        let ev = e.score.events[e.ev_idx]
+        e.ev_idx += 1
+        e.spawn_event(ev, beat_s, fury_gain)
+    }
+
+    // Live reactive musical accents locked to 16th-note grid
+    let sixteenth = (e.beat * 4.0).to_i64()
+    if sixteenth != e.last_sixteenth {
+        e.last_sixteenth = sixteenth
+        let step = (sixteenth % 16).to_u64()
+        if mood.chain >= 6 && step % 4 == 2 && mood.muffled < 0.5 && calm_gain > 0.1 {
+            // High harmonic sparkle in E minor (or E major in Victory), climbing with chain
+            let scale: [f32; 6] = if mood.major { [88.0, 92.0, 95.0, 97.0, 99.0, 100.0] } else { [88.0, 91.0, 95.0, 96.0, 98.0, 100.0] }
+            let note = scale[((sixteenth / 4).to_u64() + mood.chain.to_u64()) % 6]
+            let spark_gain = std.f32.min(0.05 + (mood.chain - 6).to_f32() * 0.005, 0.11)
+            let pan = if step == 2 || step == 10 { -0.55 } else { 0.55 }
+            let (gl, gr) = pan_gains(pan)
+            e.push_voice(SynthVoice {
+                kind: EV_BELL, bus: BUS_LEAD, fury: false
+                len: (0.45 * MUSIC_RATE).to_u64(), hold_s: 0.45
+                hz: note_hz(note) / MUSIC_RATE * 6.2832, gain: spark_gain, gl, gr, aux: 3.0
+            })
+        }
+        if mood.nova_ready && step == 0 && mood.muffled < 0.5 && calm_gain > 0.1 {
+            let (gl, gr) = pan_gains(0.0)
+            e.push_voice(SynthVoice {
+                kind: EV_BELL, bus: BUS_LEAD, fury: false
+                len: (0.85 * MUSIC_RATE).to_u64(), hold_s: 0.85
+                hz: note_hz(95.0) / MUSIC_RATE * 6.2832, gain: 0.075, gl, gr, aux: 2.0
+            })
+        }
+    }
+
+    // Live low-health heartbeat pulse
+    if mood.low_life > 0.01 && mood.muffled < 0.5 {
+        e.heart_wait -= 1.0 / MUSIC_RATE
+        if e.heart_wait <= 0.0 {
+            e.heart_wait = 0.88 - mood.low_life * 0.38
+            let gap = (0.25 * MUSIC_RATE).to_u32()
+            let len = (0.3 * MUSIC_RATE).to_u64()
+            let hg = 0.25 + mood.low_life * 0.45
+            e.push_voice(SynthVoice { kind: EV_HEARTBEAT, bus: BUS_DRUMS, fury: false, ear: 0, delay: 0, len, gain: hg })
+            e.push_voice(SynthVoice { kind: EV_HEARTBEAT, bus: BUS_DRUMS, fury: false, ear: 1, delay: gap, len, gain: hg * 0.72 })
+        }
+    }
+
+    // Advance beat cursor and wrap cleanly at loop end
+    e.beat += eff_bpm.to_f64() / (60.0 * MUSIC_RATE.to_f64())
+    if e.beat >= total_beats {
+        e.beat -= total_beats
+        e.ev_idx = 0
+        e.last_sixteenth = -1
+    }
+
+    // Reactive synth filter opening & grit
+    let cut_mult = std.f32.exp2(e.sm_danger * 1.15 - e.sm_hurt * 0.9)
+    let drive_mult = 1.0 + e.sm_danger * 0.35
+    let detune_semis = if e.sm_hurt > 0.02 { - e.sm_hurt * 0.45 } else { 0.0 }
+
+    // Sum active voices into their 4 buses, weighted by calm/fury layer gains
+    let dl: f32 = 0.0
+    let dr: f32 = 0.0
+    let bl: f32 = 0.0
+    let br: f32 = 0.0
+    let sl: f32 = 0.0
+    let sr: f32 = 0.0
+    let ll: f32 = 0.0
+    let lr: f32 = 0.0
+    let vi: u64 = 0
+    while vi < e.voices.len() {
+        let v = e.voices[vi]
+        let (vl, vr) = step_voice(mut v, cut_mult, drive_mult, detune_semis)
+        let layer_g = if v.fury { fury_gain * e.score.fury_gain } else { calm_gain * e.score.calm_gain }
+        vl *= layer_g
+        vr *= layer_g
+        match v.bus {
+            0 => {
+                dl += vl
+                dr += vr
+            }
+            1 => {
+                bl += vl
+                br += vr
+            }
+            2 => {
+                sl += vl
+                sr += vr
+            }
+            _ => {
+                ll += vl
+                lr += vr
+            }
+        }
+        if v.delay == 0 && v.i >= v.len {
+            swap_drop(mut e.voices, vi)
+        } else {
+            e.voices[vi] = v
+            vi += 1
+        }
+    }
+
+    // Noir rain texture
+    if e.score.rain {
+        e.rain_l += (e.rain_rng.signed() - e.rain_l) * 0.35
+        e.rain_r += (e.rain_rng.signed() - e.rain_r) * 0.35
+        e.rain_phase += 0.000018
+        if e.rain_phase > 6.2832 { e.rain_phase -= 6.2832 }
+        let sway = std.f32.sin(e.rain_phase) * 0.35
+        let rg = 0.022 * calm_gain * e.score.calm_gain
+        dl += e.rain_l * rg * (1.0 + sway)
+        dr += e.rain_r * rg * (1.0 - sway)
+    }
+
+    // Live sidechain pump from kick
+    let pump_env: f32 = 0.0
+    if e.pump_t < 0.26 {
+        pump_env = std.f32.exp(-13.0 * e.pump_t) * std.f32.min(e.pump_t * 300.0, 1.0)
+        e.pump_t += 1.0 / MUSIC_RATE
+    }
+    bl *= 1.0 - 0.62 * pump_env
+    br *= 1.0 - 0.62 * pump_env
+    sl *= 1.0 - 0.42 * pump_env
+    sr *= 1.0 - 0.42 * pump_env
+    ll *= 1.0 - 0.16 * pump_env
+    lr *= 1.0 - 0.16 * pump_env
+
+    // Stereo ping-pong echo on lead
+    let (el, er) = e.echo.pass(ll, lr)
+    // Shared hall reverb on lead + synths
+    let (hl, hr) = e.hall.pass(el + sl, er + sr, e.score.hall)
+
+    // Sum buses and apply brighten(0.75) + rumble cut
+    let ml = dl + bl + sl + el + hl
+    let mr = dr + br + sr + er + hr
+    e.low[0] = e.low[0] + (ml - e.low[0]) * 0.2
+    e.low[1] = e.low[1] + (mr - e.low[1]) * 0.2
+    e.rumble[0] = e.rumble[0] + (ml - e.rumble[0]) * 0.006
+    e.rumble[1] = e.rumble[1] + (mr - e.rumble[1]) * 0.006
+    ml = soft_clip(ml - e.rumble[0] + (ml - e.low[0]) * 0.75)
+    mr = soft_clip(mr - e.rumble[1] + (mr - e.low[1]) * 0.75)
+
+    // Master 2-pole muffle low-pass when paused / dying / hurt
+    let muf = std.f32.clamp(e.sm_muffled + e.sm_hurt * 0.35, 0.0, 1.0)
+    if muf > 0.005 {
+        // 1.0 = fully open, 0.09 = warm ~450 Hz 12 dB/oct muffle
+        let alpha = 1.0 - muf * 0.91
+        e.muf_l += (ml - e.muf_l) * alpha
+        e.muf_r += (mr - e.muf_r) * alpha
+        e.muf2_l += (e.muf_l - e.muf2_l) * alpha
+        e.muf2_r += (e.muf_r - e.muf2_r) * alpha
+        ml = e.muf2_l
+        mr = e.muf2_r
+    } else {
+        e.muf_l = ml
+        e.muf_r = mr
+        e.muf2_l = ml
+        e.muf2_r = mr
+    }
+    (ml, mr)
+}
+
+/// True when `e` just crossed onto bar beat 0 (used to cue fury layer entry in time).
+pub fn MusicEngine.on_bar_beat(e: MusicEngine) -> bool {
+    let frac = e.beat - std.f64.floor(e.beat / 4.0) * 4.0
+    frac < 0.02
+}

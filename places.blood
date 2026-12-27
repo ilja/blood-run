@@ -1,0 +1,78 @@
+/// How each world sounds: the same effects, heard in a street, a gut, a swamp, a steel hall, over ice, in hell.
+namespace bloodrun
+
+/// The acoustics of one world.
+@derive(Copy)
+pub struct Place {
+    /// Pitch of everything except your gun and the sounds that are tuned to the music.
+    pub pitch: f32 = 1.0
+    /// What is cut off below and above, in hertz.
+    pub floor_hz: f32 = 25.0
+    pub lid_hz: f32 = 16000.0
+    /// A note the place itself hums when struck, and how strongly.
+    pub ring_hz: f32 = 400.0
+    pub ring: f32 = 0.0
+    pub drive: f32 = 0.0
+    /// The room: how much of it you hear and how long it lasts, 0 to 0.9.
+    pub wet: f32 = 0.16
+    pub long: f32 = 0.74
+    /// One far echo: its delay and strength.
+    pub echo_s: f32 = 0.2
+    pub echo: f32 = 0.0
+}
+
+pub fn place_of(world: u32) -> Place {
+    match world {
+        // Hard walls on both sides of a street
+        WORLD_CITY => Place { echo_s: 0.17, echo: 0.2 }
+        // Inside something alive: close, damp, humming like a throat
+        WORLD_BLEED => Place { pitch: 0.93, lid_hz: 5200.0, ring_hz: 230.0, ring: 0.55, wet: 0.1, long: 0.5 }
+        // Fog and water take the top off
+        WORLD_SWAMP => Place { pitch: 0.9, lid_hz: 3400.0, wet: 0.24, long: 0.66, echo_s: 0.31, echo: 0.16 }
+        // A steel hall that rings with every blow
+        WORLD_FOUNDRY => Place { floor_hz: 60.0, ring_hz: 740.0, ring: 0.6, wet: 0.34, long: 0.88 }
+        // Thin cold air, and the mountains answer late
+        WORLD_WINTER => Place { pitch: 1.05, floor_hz: 130.0, lid_hz: 9000.0, wet: 0.08, long: 0.6, echo_s: 0.43, echo: 0.36 }
+        // Everything is larger and burning
+        _ => Place { pitch: 0.8, lid_hz: 7000.0, drive: 0.9, wet: 0.3, long: 0.86, echo_s: 0.27, echo: 0.18 }
+    }
+}
+
+/// The part of a place that treats the sound itself. Its room is the mixer's.
+pub struct Air { low: [f32; 2], floor: [f32; 2], ring_low: [f32; 2], ring_band: [f32; 2], line: Vec<f32>, at: u64 }
+
+priv const ECHO_FRAMES: u64 = 24000
+
+pub fn Air.new() -> Air { Air { low: [0.0, 0.0], floor: [0.0, 0.0], ring_low: [0.0, 0.0], ring_band: [0.0, 0.0], line: Vec.filled(ECHO_FRAMES * 2, 0.0), at: 0 } }
+
+/// The numbers of a place, worked out once per buffer.
+@derive(Copy)
+pub struct AirSettings { floor: f32, lid: f32, ring_f: f32, ring: f32, drive: f32, echo: f32, back: u64 }
+
+pub fn air_settings(p: Place) -> AirSettings {
+    let k = 6.2832 / 48000.0
+    AirSettings { floor: p.floor_hz * k, lid: 1.0 - std.f32.exp(- p.lid_hz * k), ring_f: p.ring_hz * k, ring: p.ring, drive: p.drive, echo: p.echo, back: std.num.min((p.echo_s * 48000.0).to_u64(), ECHO_FRAMES - 1) }
+}
+
+pub fn Air.pass(mut a: Air, s: AirSettings, l: f32, r: f32) -> (f32, f32) {
+    let out: [f32; 2] = [l, r]
+    let from = (a.at + ECHO_FRAMES - s.back) % ECHO_FRAMES
+    for c in 0..2u64 {
+        let x = out[c]
+        a.floor[c] += (x - a.floor[c]) * s.floor
+        x -= a.floor[c]
+        // Burning: bent, then brought back to about the loudness it had
+        if s.drive > 0.0 { x = x * (1.0 - s.drive * 0.5) + soft_clip(x * (1.0 + s.drive * 2.0)) * s.drive * 0.3 }
+        a.ring_low[c] += s.ring_f * a.ring_band[c]
+        a.ring_band[c] += s.ring_f * (x - a.ring_low[c] - 0.12 * a.ring_band[c])
+        x += a.ring_band[c] * s.ring * 0.3
+        a.low[c] += (x - a.low[c]) * s.lid
+        x = a.low[c]
+        // The echo comes back from the other side
+        let far = a.line[from * 2 + 1 - c]
+        a.line[a.at * 2 + c] = x + far * 0.3
+        out[c] = x + far * s.echo
+    }
+    a.at = if a.at + 1 == ECHO_FRAMES { 0 } else { a.at + 1 }
+    (out[0], out[1])
+}

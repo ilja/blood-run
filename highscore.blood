@@ -1,0 +1,17 @@
+/// The best score, kept between runs in a small text file.
+namespace bloodrun
+
+/// Where the best score lives for the user whose home folder is `home`.
+pub fn best_score_path(home: str) -> str { "$home/Library/Application Support/Blood Run/best-score.txt" }
+
+/// The saved best score, or 0 if there is none or the file makes no sense.
+pub fn load_best_score(path: str) -> u64 needs { std.sys.Fs } {
+    try { std.num.parse_u64(std.sys.Fs.read_text(path)?.trim())? } catch { _ => 0 }
+}
+
+/// Writes the best score. The old file stays whole until the new one is complete.
+pub fn save_best_score(path: str, best: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    let text = "$best\n"
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+}

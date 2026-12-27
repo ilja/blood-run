@@ -1,0 +1,105 @@
+/// The program: opens the window, runs the 60 Hz step and shows each frame.
+namespace bloodrun
+
+/// Sound kept ready ahead of the speakers. Less is snappier; too little crackles.
+priv const SOUND_AHEAD_FRAMES: u32 = 2600
+/// The most steps to catch up after a slow frame, so one hitch cannot snowball.
+priv const MAX_CATCH_UP: u32 = 4
+
+/// `--pace` runs for ten seconds in an invisible, silent window that never takes focus, then reports how even the frames were and whether sound ran dry.
+pub fn main() -> u8 {
+    provide { Host, std.sys.Host, std.tasks.PoolTasks } {
+        Host.keep_memory_small()
+        Host.go_home()
+        let pace = std.os.args().contains("--pace")
+        if Host.open(PIXEL_W.to_u32(), PIXEL_H.to_u32(), 2, if pace { 1 } else { 0 }) == 0 {
+            std.sys.Stdio.eprintln("Blood Run could not open a Metal window.")
+            return 2
+        }
+        let has_sound = Host.audio_open(SPEAKER_RATE) == 1
+        let art = bake_art()
+        let mixer = Mixer.new()
+        let screen = Screen.new()
+        let game = Game.new((std.sys.Clock.now() >> 8).to_u32() | 1)
+        game.terrain.reset(0.0)
+        let best_path = best_score_path(std.sys.Env.var("HOME") ?? ".")
+        let saved = load_best_score(best_path)
+        game.best = saved
+        let kept_path = settings_path(std.sys.Env.var("HOME") ?? ".")
+        game.feel = load_settings(kept_path)
+        if !mixer.load_recordings("assets/recordings.bin") { std.sys.Stdio.eprintln("Blood Run plays synthetic sounds only: assets/recordings.bin is not next to the program.") }
+        let last = std.sys.Clock.now()
+        let owed: f32 = 0.0
+        let frames: u64 = 0
+        let late: u64 = 0
+        let dry: u64 = 0
+        let worst_ns: u64 = 0
+        let began = last
+        while Host.poll() == 1 {
+            let now = std.sys.Clock.now()
+            owed = std.f32.min(owed + (now - last).to_f32() / 1000000000.0, STEP_S * MAX_CATCH_UP.to_f32())
+            if pace && now - began > 1000000000 {
+                worst_ns = std.num.max(worst_ns, now - last)
+                if now - last > 25000000 { late += 1 }
+            }
+            last = now
+            if Host.focused() == 0 && game.mode is .Playing && !game.paused {
+                open_menu(mut game)
+                game.paused = true
+            }
+            let stepped = false
+            // A display close to 60 Hz gets exactly one step a frame, so motion stays even
+            if std.f32.abs(owed - STEP_S) < 0.002 { owed = STEP_S }
+            while owed >= STEP_S {
+                game.step(art, Host.keys())
+                owed -= STEP_S
+                stepped = true
+            }
+            if game.best > saved {
+                saved = game.best
+                keep_best(best_path, saved)
+            }
+            if game.settings_dirty {
+                game.settings_dirty = false
+                try { save_settings(kept_path, game.feel)? } catch { e => std.sys.Stdio.eprintln("Blood Run could not save your settings: $e") }
+            }
+            if game.ship_changed {
+                art.ship = bake_ship(game.organs)
+                game.ship_changed = false
+            }
+            if has_sound {
+                let queued = Host.audio_queued()
+                if queued == 0 { dry += 1 }
+                if queued < SOUND_AHEAD_FRAMES { Host.audio_push(mixer.mix(mut game, (SOUND_AHEAD_FRAMES - queued).to_u64())) }
+            } else {
+                game.cues.clear()
+            }
+            if stepped {
+                screen.draw(game, art)
+                let hurt = if game.feel.flash { game.ship.hurt } else { 0.0 }
+                Host.present(screen.px, PIXEL_W.to_u32(), PIXEL_H.to_u32(), if game.feel.crt { 1 } else { 0 }, hurt)
+                frames += 1
+            } else {
+                std.sys.Clock.sleep(std.time.millis(1))
+            }
+            if pace && now - began > 10000000000 {
+                std.sys.Stdio.eprintln("$frames frames in 10 s, $late late, worst gap ${worst_ns / 1000} us, sound ran dry $dry times; longest wait for graphics ${Host.worst_gpu_us()} us, for the screen ${Host.worst_screen_us()} us")
+                break
+            }
+        }
+        // Quitting in the middle of a record run counts too
+        settle_score(mut game)
+        if game.best > saved { keep_best(best_path, game.best) }
+        if !pace && Host.worst_screen_us() > 500000 {
+            std.sys.Stdio.eprintln("The picture froze for ${Host.worst_screen_us() / 1000} ms while waiting for the screen.")
+        }
+        Host.close()
+    }
+    0
+}
+
+/// Saves the best score. A full or locked disk costs the record, not the game.
+priv fn keep_best(path: str, best: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    try { save_best_score(path, best)? } catch { e => std.sys.Stdio.eprintln("Blood Run could not save your best score: $e") }
+}
+

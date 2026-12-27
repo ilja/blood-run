@@ -1,0 +1,90 @@
+/// Each boss in its own world, both forms, and the scenes with Saint Io: what to look at after changing art.
+namespace bloodrun.stills
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("out")?
+        let art = bloodrun.bake_art()
+        let c = bloodrun.Canvas.new(bloodrun.PIXEL_W, bloodrun.PIXEL_H)
+        for world in 0..bloodrun.WORLDS {
+            let g = bloodrun.Game.new(5)
+            bloodrun.start_run(mut g, art, world)
+            g.depth = world.to_f32() + 0.7
+            g.terrain.reset(g.depth)
+            art.ship = bloodrun.bake_ship(g.organs)
+            g.boss_seen = true
+            g.banner_t = 0.0
+            g.call_t = 0.0
+            bloodrun.spawn_foe(mut g, bloodrun.WARDEN + world, 192.0, 20.0)
+            for n in 0..392u32 {
+                g.ship.mercy = 9.0
+                g.step(art, if (n / 45) % 2 == 0 { bloodrun.KEY_LEFT } else { bloodrun.KEY_RIGHT })
+                if n > 200 { g.foe_shots.clear() }
+                // Three moments, half a second apart: limbs should be somewhere else each time
+                if n == 330 || n == 360 || n == 390 {
+                    g.ship.mercy = 0.0
+                    bloodrun.draw_game(g, art, mut c)
+                    bloodrun.write_ppm(c, "out/boss${world}_${(n - 330) / 30}.ppm")?
+                }
+            }
+        }
+        // One arm shot off, a leg or blade next, then what lies on the ground after it
+        for world in 0..bloodrun.WORLDS {
+            let g = bloodrun.Game.new(5)
+            bloodrun.start_run(mut g, art, world)
+            g.boss_seen = true
+            g.banner_t = 0.0
+            g.call_t = 0.0
+            bloodrun.spawn_foe(mut g, bloodrun.WARDEN + world, 192.0, 60.0)
+            for n in 0..330u32 {
+                g.ship.mercy = 9.0
+                if n == 240 { bloodrun.hurt_limb(mut g, 0, 0, 1.0e6) }
+                if n == 285 { bloodrun.hurt_limb(mut g, 0, if world == 5 { 9 } else if world == 0 || world == 4 { 1 } else { 5 }, 1.0e6) }
+                g.step(art, 0)
+                g.foe_shots.clear()
+            }
+            g.ship.mercy = 0.0
+            bloodrun.draw_game(g, art, mut c)
+            bloodrun.write_ppm(c, "out/cut$world.ppm")?
+        }
+        // Coming apart: strings cut, limbs loose
+        for world in [0u32, 3, 5] {
+            let g = bloodrun.Game.new(5)
+            bloodrun.start_run(mut g, art, world)
+            g.boss_seen = true
+            g.banner_t = 0.0
+            g.call_t = 0.0
+            bloodrun.spawn_foe(mut g, bloodrun.WARDEN + world, 192.0, 60.0)
+            for _ in 0..240u32 { g.step(art, 0) }
+            bloodrun.hurt_foe(mut g, 0, 999999.0, true)
+            for _ in 0..200u32 {
+                g.ship.mercy = 9.0
+                g.step(art, 0)
+            }
+            bloodrun.draw_game(g, art, mut c)
+            bloodrun.write_ppm(c, "out/fall$world.ppm")?
+        }
+        let g = bloodrun.Game.new(5)
+        g.t = 2.0
+        bloodrun.draw_game(g, art, mut c)
+        bloodrun.write_ppm(c, "out/title.ppm")?
+        bloodrun.open_menu(mut g)
+        g.menu_row = 4
+        g.feel.music = 5
+        g.feel.crt = false
+        bloodrun.draw_game(g, art, mut c)
+        bloodrun.write_ppm(c, "out/settings.ppm")?
+        g.settings_open = false
+        g.mode = .Briefing
+        g.card = 1
+        g.mode_t = 9.0
+        g.t = 4.0
+        bloodrun.draw_game(g, art, mut c)
+        bloodrun.write_ppm(c, "out/io1.ppm")?
+        g.mode = .Victory
+        g.mode_t = 9.0
+        g.lives = 3
+        bloodrun.draw_game(g, art, mut c)
+        bloodrun.write_ppm(c, "out/io2.ppm")?
+    }
+}

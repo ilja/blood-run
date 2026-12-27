@@ -1,0 +1,211 @@
+/// The first sounds of the game, kept as they were: one tone that slides, some noise, some growl, made at half
+/// rate in mono. Rough on purpose. The settings call this set ORIGINAL.
+namespace bloodrun
+
+/// One sound: a tone sliding from `f0` to `f1` hertz, with noise, growl and drive.
+@derive(Copy)
+priv struct Patch {
+    seconds: f32
+    f0: f32
+    f1: f32
+    /// How fast the pitch slides. Higher is snappier.
+    slide: f32 = 6.0
+    tone: f32 = 1.0
+    noise: f32 = 0.0
+    /// Low-pass for the noise, 0 dark to 1 bright.
+    bright: f32 = 0.5
+    /// 0 is a sine, 1 a saw.
+    edge: f32 = 0.5
+    growl_hz: f32 = 0.0
+    growl: f32 = 0.0
+    drive: f32 = 1.5
+    fade: f32 = 4.0
+    gain: f32 = 0.7
+    // Only the themes of the worlds use what follows
+    /// The pitch swims: how often a second and how far, as a part of the pitch.
+    swim_hz: f32 = 0.0
+    swim: f32 = 0.0
+    /// A second tone at an odd multiple of the first, multiplied in: the sound of metal and of ice.
+    clank: f32 = 0.0
+    clank_at: f32 = 2.76
+}
+
+priv fn patch(clip: u32) -> Patch {
+    match clip {
+        0 => Patch { seconds: 0.11, f0: 1500.0, f1: 260.0, slide: 26.0, noise: 0.15, bright: 0.9, edge: 0.6, fade: 7.0, gain: 0.5 }
+        1 => Patch { seconds: 0.14, f0: 620.0, f1: 90.0, slide: 24.0, noise: 0.5, bright: 0.45, edge: 0.7, drive: 2.5, fade: 7.0, gain: 0.55 }
+        2 => Patch { seconds: 0.18, f0: 520.0, f1: 880.0, slide: 9.0, edge: 0.3, growl_hz: 60.0, growl: 0.5, fade: 5.0, gain: 0.5 }
+        3 => Patch { seconds: 0.4, f0: 210.0, f1: 70.0, slide: 5.0, noise: 1.2, bright: 0.35, fade: 5.0, gain: 0.7 }
+        4 => Patch { seconds: 0.2, f0: 300.0, f1: 1250.0, slide: 8.0, edge: 0.15, growl_hz: 34.0, growl: 0.6, fade: 5.0, gain: 0.5 }
+        5 => Patch { seconds: 0.07, f0: 1900.0, f1: 700.0, slide: 30.0, noise: 0.7, bright: 0.95, edge: 0.4, fade: 9.0, gain: 0.5 }
+        6 => Patch { seconds: 0.1, f0: 260.0, f1: 90.0, slide: 26.0, noise: 1.1, bright: 0.3, edge: 0.2, fade: 8.0, gain: 0.7 }
+        7 => Patch { seconds: 0.9, f0: 120.0, f1: 28.0, slide: 7.0, noise: 1.5, bright: 0.28, edge: 0.2, drive: 3.2, fade: 4.5, gain: 0.8 }
+        8 => Patch { seconds: 0.45, f0: 180.0, f1: 48.0, slide: 14.0, noise: 1.5, bright: 0.22, edge: 0.3, growl_hz: 27.0, growl: 0.85, drive: 3.0, fade: 5.0, gain: 0.8 }
+        9 => Patch { seconds: 0.2, f0: 130.0, f1: 60.0, slide: 10.0, noise: 1.6, bright: 0.4, growl_hz: 44.0, growl: 0.95, drive: 3.0, fade: 4.0, gain: 0.8 }
+        10 => Patch { seconds: 0.16, f0: 440.0, f1: 660.0, slide: 34.0, edge: 0.12, fade: 5.0, gain: 0.5 }
+        11 => Patch { seconds: 1.3, f0: 46.0, f1: 170.0, slide: 1.6, noise: 0.7, bright: 0.25, edge: 0.9, growl_hz: 19.0, growl: 0.7, drive: 3.6, fade: 2.6, gain: 0.8 }
+        12 => Patch { seconds: 0.45, f0: 320.0, f1: 70.0, slide: 8.0, noise: 1.0, bright: 0.5, edge: 0.8, drive: 3.5, fade: 5.0, gain: 0.8 }
+        13 => Patch { seconds: 2.0, f0: 260.0, f1: 24.0, slide: 2.6, noise: 1.3, bright: 0.3, edge: 0.8, growl_hz: 13.0, growl: 0.5, drive: 4.0, fade: 2.6, gain: 0.95 }
+        14 => Patch { seconds: 0.09, f0: 130.0, f1: 110.0, edge: 0.8, fade: 4.0, gain: 0.5 }
+        15 => Patch { seconds: 0.7, f0: 220.0, f1: 442.0, slide: 9.0, edge: 0.4, growl_hz: 9.0, growl: 0.4, fade: 3.0, gain: 0.6 }
+        16 => Patch { seconds: 2.4, f0: 330.0, f1: 311.0, slide: 1.0, edge: 0.9, growl_hz: 2.5, growl: 0.95, drive: 2.5, fade: 0.6, gain: 0.5 }
+        17 => Patch { seconds: 1.9, f0: 125.0, f1: 42.0, slide: 1.7, noise: 1.2, bright: 0.38, edge: 1.0, growl_hz: 31.0, growl: 0.75, drive: 4.5, fade: 1.8, gain: 0.95 }
+        18 => Patch { seconds: 0.6, f0: 480.0, f1: 1050.0, slide: 4.0, noise: 0.8, bright: 0.7, edge: 1.0, growl_hz: 71.0, growl: 0.6, drive: 3.5, fade: 2.6, gain: 0.5 }
+        19 => Patch { seconds: 0.4, f0: 95.0, f1: 40.0, slide: 14.0, noise: 0.1, bright: 0.2, edge: 0.1, drive: 2.5, fade: 7.0, gain: 0.9 }
+        21 => Patch { seconds: 0.5, f0: 90.0, f1: 30.0, slide: 16.0, noise: 0.9, bright: 0.2, edge: 0.3, growl_hz: 50.0, growl: 0.3, drive: 3.4, fade: 7.0, gain: 0.8 }
+        22 => Patch { seconds: 0.35, f0: 900.0, f1: 1760.0, slide: 12.0, edge: 0.5, growl_hz: 22.0, growl: 0.8, drive: 1.6, fade: 4.0, gain: 0.45 }
+        _ => Patch { seconds: 4.0, f0: 420.0, f1: 30.0, slide: 0.9, noise: 1.0, bright: 0.25, edge: 0.7, growl_hz: 5.0, growl: 0.3, drive: 2.5, fade: 1.0, gain: 0.7 }
+    }
+}
+
+priv const ARCADE_RATE: f32 = 24000.0
+
+pub fn render_arcade(clip: u32) -> Pressed {
+    // There was one explosion. The mixer plays it slower for the large ones
+    press_wave(render_patch(patch(if clip == CLIP_BLAST { CLIP_BOOM } else { clip }), clip))
+}
+
+priv fn render_patch(p: Patch, clip: u32) -> Vec<f32> {
+    let n = (p.seconds * ARCADE_RATE).to_u64()
+    let wave: Vec<f32> = Vec.with_capacity(n + 1)
+    let rng = Rng { state: (clip + 1) * 7919 % 100003 + 1 }
+    let turn: f32 = 0.0
+    let low: f32 = 0.0
+    let odd: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / ARCADE_RATE
+        let f = p.f1 + (p.f0 - p.f1) * std.f32.exp(- p.slide * t)
+        if p.swim > 0.0 { f *= 1.0 + p.swim * std.f32.sin(t * p.swim_hz * 6.2832) }
+        turn = std.f32.fract(turn + f / ARCADE_RATE)
+        let tone = std.f32.sin(turn * 6.2832) * (1.0 - p.edge) + (turn * 2.0 - 1.0) * p.edge
+        if p.clank > 0.0 {
+            odd = std.f32.fract(odd + f * p.clank_at / ARCADE_RATE)
+            tone = tone * (1.0 - p.clank) + (tone * 0.4 + 0.9) * std.f32.sin(odd * 6.2832) * p.clank
+        }
+        low += (rng.signed() - low) * p.bright
+        let growl = 1.0 - p.growl * (0.5 + 0.5 * std.f32.sin(t * p.growl_hz * 6.2832))
+        let tail = std.f32.min((p.seconds - t) * 60.0, 1.0) * std.f32.min(i.to_f32() / 14.0, 1.0)
+        wave.push(soft_clip((tone * p.tone + low * p.noise) * growl * p.drive) * std.f32.exp(- p.fade * t) * p.gain * tail)
+    }
+    wave
+}
+
+/// From half rate and mono to what the mixer plays.
+priv fn press_wave(move wave: Vec<f32>) -> Pressed {
+    let n = wave.len()
+    wave.push(0.0)
+    let out: Vec<i16> = Vec.with_capacity(n * 4)
+    for i in 0..n {
+        for x in [wave[i], (wave[i] + wave[i + 1]) * 0.5] { for _ in 0..2u32 { out.push((x * 32000.0).to_i16()) } }
+    }
+    Pressed { samples: move out }
+}
+
+// The same sounds with a theme for each world
+
+/// What changes from world to world: what lives there and what breaks there. Your guns, your pickups and the
+/// warnings stay as they are, so you always know them.
+pub const THEMED: [u32; 10] = [CLIP_FOE_SHOT, CLIP_FIREBALL, CLIP_HIT, CLIP_WET_HIT, CLIP_BOOM, CLIP_SPLAT, CLIP_CHEW, CLIP_ROAR, CLIP_SCREAM, CLIP_STOMP]
+
+/// Where a clip is in `THEMED`, or none if it sounds the same everywhere.
+pub fn theme_slot(clip: u32) -> Option<u64> {
+    let want = if clip == CLIP_BLAST { CLIP_BOOM } else { clip }
+    for n in 0..THEMED.len() { if THEMED[n] == want { return .Some(n) } }
+    .None
+}
+
+priv fn themed(p: Patch, world: u32) -> Patch {
+    let q = p
+    match world {
+        // Neon and bad wiring: everything buzzes at the pitch of the mains
+        WORLD_CITY => {
+            q.edge = std.f32.min(p.edge + 0.3, 1.0)
+            q.slide = p.slide * 1.25
+            q.growl_hz = 100.0
+            q.growl = std.f32.max(p.growl, 0.45)
+        }
+        // Wet and low, and it swallows
+        WORLD_BLEED => {
+            q.f0 = p.f0 * 0.7
+            q.f1 = p.f1 * 0.7
+            q.noise = p.noise * 1.4 + 0.2
+            q.bright = p.bright * 0.6
+            q.swim_hz = 17.0
+            q.swim = 0.38
+            q.seconds = p.seconds * 1.25
+            q.fade = p.fade * 0.8
+        }
+        // Bubbles: round, dull, rising and falling
+        WORLD_SWAMP => {
+            q.f0 = p.f0 * 0.85
+            q.f1 = p.f1 * 2.1
+            q.edge = p.edge * 0.35
+            q.noise = p.noise * 0.75
+            q.bright = p.bright * 0.7
+            q.swim_hz = 9.0
+            q.swim = 0.55
+            q.seconds = p.seconds * 1.2
+        }
+        // Struck iron that rings on
+        WORLD_FOUNDRY => {
+            q.clank = 0.65
+            q.noise = p.noise * 0.6
+            q.bright = std.f32.min(p.bright * 1.5, 0.95)
+            q.f1 = p.f1 * 1.5
+            q.seconds = p.seconds * 1.6
+            q.fade = p.fade * 0.65
+        }
+        // Thin, glassy and soon gone
+        WORLD_WINTER => {
+            q.f0 = p.f0 * 1.6
+            q.f1 = p.f1 * 1.9
+            q.edge = p.edge * 0.35
+            q.noise = p.noise * 0.65
+            q.bright = std.f32.min(p.bright * 2.2, 0.98)
+            q.clank = 0.35
+            q.clank_at = 4.18
+            q.fade = p.fade * 1.25
+        }
+        // Slowed down and burning
+        _ => {
+            q.f0 = p.f0 * 0.58
+            q.f1 = p.f1 * 0.62
+            q.slide = p.slide * 0.7
+            q.edge = std.f32.min(p.edge + 0.4, 1.0)
+            q.drive = p.drive * 1.8
+            q.growl_hz = 23.0
+            q.growl = std.f32.max(p.growl, 0.6)
+            q.seconds = p.seconds * 1.4
+            q.fade = p.fade * 0.75
+        }
+    }
+    q
+}
+
+/// The loudest thirtieth of a second, and the highest peak.
+priv fn loudness(wave: [f32]) -> (f32, f32) {
+    let top: f32 = 0.0
+    let peak: f32 = 0.0
+    let at: u64 = 0
+    while at < wave.len() {
+        let sum: f32 = 0.0
+        for i in at..std.num.min(at + 800, wave.len()) {
+            sum += wave[i] * wave[i]
+            peak = std.f32.max(peak, std.f32.abs(wave[i]))
+        }
+        top = std.f32.max(top, sum)
+        at += 400
+    }
+    (std.f32.sqrt(top / 800.0), peak)
+}
+
+/// A themed sound, as loud as the original it stands in for.
+pub fn render_themed(world: u32, slot: u64) -> Pressed {
+    let clip = THEMED[slot]
+    let (want, _) = loudness(render_patch(patch(clip), clip))
+    let wave = render_patch(themed(patch(clip), world), clip)
+    let (have, peak) = loudness(wave)
+    let k = std.f32.min(want / std.f32.max(have, 0.001), 0.97 / std.f32.max(peak, 0.001))
+    for x in mut wave { x *= k }
+    press_wave(move wave)
+}

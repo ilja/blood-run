@@ -1,0 +1,30 @@
+/// Renders every song through the live `MusicEngine` to `out/` as raw stereo floats, 32000 a second:
+/// the calm layer first, then calm + fury.
+namespace bloodrun.songs
+
+pub fn main() fails { std.sys.IoError } {
+    let names: [str; 14] = ["01-city", "02-bleed", "03-swamp", "04-foundry", "05-winter", "06-hell", "00-title", "07-warden", "08-gullet", "09-bog-mother", "10-iron-eye", "11-general", "12-king", "13-victory"]
+    provide { std.sys.Host } {
+        std.sys.Fs.make_dir_all("out")?
+        for n in 0..bloodrun.SONGS {
+            let t = std.perf.now_ns()
+            let sc = bloodrun.compose(n)
+            let lap_samples = (sc.bars.to_f32() * 4.0 * 60.0 / sc.bpm * bloodrun.MUSIC_RATE).to_u64()
+            let has_fury = sc.has_fury
+            let eng = bloodrun.MusicEngine.new(move sc)
+            let mood = bloodrun.MusicMood {}
+            let b = std.bytes.Bytes.new()
+            for lap in 0..2u32 {
+                let fury = if lap == 1 && has_fury { 0.48 } else { 0.0 }
+                for _ in 0..lap_samples {
+                    let (l, r) = eng.step(mood, 0.62, fury)
+                    b.push_u32_le(bloodrun.soft_clip(l).to_bits())
+                    b.push_u32_le(bloodrun.soft_clip(r).to_bits())
+                }
+            }
+            let took = (std.perf.now_ns() - t) / 1000000
+            std.sys.Fs.write("out/${names[n.to_u64()]}.f32", std.bytes.Bytes.into_vec(move b))?
+            std.sys.Stdio.write_out("${names[n.to_u64()]}: ${lap_samples / 32000} s, rendered live in $took ms\n")?
+        }
+    }
+}
