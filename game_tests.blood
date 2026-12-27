@@ -1257,34 +1257,11 @@ test "the volumes do what they say" {
     }
 }
 
-test "the recordings are there, complete, and take the place of the synthetic sounds" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let m = Mixer.new()
-        assert !m.load_recordings("no/such/file")
-        assert m.load_recordings("assets/recordings.bin")
-        for clip in [CLIP_BOOM, CLIP_BLAST, CLIP_HIT, CLIP_WET_HIT, CLIP_SPLAT, CLIP_STOMP, CLIP_ROAR, CLIP_SCREAM, CLIP_CHEW] { assert m.is_recorded(clip) }
-        // The gun is the old one, on purpose
-        assert !m.is_recorded(CLIP_SHOT) && !m.is_recorded(CLIP_BLOOD_SHOT)
-    }
-}
-
-test "a damaged file of recordings is refused as a whole" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
-        let m = Mixer.new()
-        std.sys.write_text("a", "BRR1")?
-        assert !m.load_recordings("a")
-        std.sys.write_text("b", "not a recording at all, but long enough to have a header")?
-        assert !m.load_recordings("b")
-        assert !m.is_recorded(CLIP_BOOM)
-    }
-}
-
 test "every set of sounds plays, and each world sounds different" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks } {
         let (g, art) = playing()
         g.feel.music = 0
         let m = Mixer.new()
-        assert m.load_recordings("assets/recordings.bin")
         // Loudness of a splash of effects, for each set and then for each world
         let heard: Vec<f32> = []
         for n in 0..9u32 {

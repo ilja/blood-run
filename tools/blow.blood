@@ -7,7 +7,6 @@ pub fn main() fails { std.sys.IoError } {
         std.sys.Fs.make_dir_all("out")?
         let art = bloodrun.bake_art()
         let m = bloodrun.Mixer.new()
-        assert m.load_recordings("assets/recordings.bin")
         let g = bloodrun.Game.new(5)
         bloodrun.start_run(mut g, art, bloodrun.WORLD_HELL)
         g.stage_t = 20.0

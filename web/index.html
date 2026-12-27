@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BLOOD RUN</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%;
+    background: #000;
+    color: #c8b8be;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    overflow: hidden;
+    user-select: none;
+  }
+  #stage {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+  }
+  canvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    outline: none;
+  }
+  #overlay {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    background: #000;
+    z-index: 10;
+    transition: opacity 0.2s ease;
+  }
+  #overlay.hidden { opacity: 0; pointer-events: none; }
+  #overlay h1 {
+    font-size: 28px;
+    letter-spacing: 0.22em;
+    color: #e83030;
+  }
+  #status {
+    font-size: 13px;
+    color: #9e8c94;
+  }
+  #bar {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11px;
+    color: rgba(210, 195, 200, 0.55);
+    pointer-events: none;
+    z-index: 5;
+  }
+  #bar .pill {
+    pointer-events: auto;
+    background: rgba(20, 10, 14, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 4px;
+    padding: 4px 8px;
+    color: #d8c8ce;
+    cursor: pointer;
+    font: inherit;
+  }
+  #bar .pill:hover { border-color: rgba(232, 48, 48, 0.6); color: #fff; }
+  #sound-hint {
+    color: #f0b060;
+    border-color: rgba(240, 176, 96, 0.45);
+  }
+  #sound-hint.hidden { display: none; }
+  :fullscreen #bar { display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="screen" tabindex="0"></canvas>
+</div>
+<div id="overlay">
+  <h1>BLOOD RUN</h1>
+  <div id="status">Loading WebAssembly…</div>
+</div>
+<div id="bar">
+  <span>ARROWS/WASD MOVE · SPACE/Z FIRE · X/E NOVA · SHIFT PRECISE · TAB SETTINGS · ESC PAUSE</span>
+  <div style="display:flex;gap:8px;align-items:center;">
+    <button id="sound-hint" class="pill" type="button">CLICK OR PRESS KEY FOR SOUND</button>
+    <button id="fs-btn" class="pill" type="button">FULLSCREEN</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  // Bit order must match KEY_* constants in host.blood.
+  const KEY = {
+    LEFT: 1, RIGHT: 2, UP: 4, DOWN: 8, FIRE: 16, NOVA: 32,
+    PAUSE: 64, START: 128, SHAKE: 256, FLASH: 512, HITSTOP: 1024,
+    CRT: 2048, MUTE: 4096, SLOW: 8192, GORE: 16384, GLASS: 32768,
+    PRECISE: 65536, LIGHT: 131072, MENU: 262144,
+  };
+
+  const CODE_TO_BIT = {
+    ArrowLeft: KEY.LEFT, KeyA: KEY.LEFT,
+    ArrowRight: KEY.RIGHT, KeyD: KEY.RIGHT,
+    ArrowUp: KEY.UP, KeyW: KEY.UP,
+    ArrowDown: KEY.DOWN, KeyS: KEY.DOWN,
+    Space: KEY.FIRE | KEY.START, KeyZ: KEY.FIRE | KEY.START,
+    KeyX: KEY.NOVA, KeyE: KEY.NOVA,
+    Escape: KEY.PAUSE, KeyP: KEY.PAUSE,
+    Enter: KEY.START,
+    Digit1: KEY.SHAKE, Digit2: KEY.FLASH, Digit3: KEY.HITSTOP,
+    Digit4: KEY.CRT, Digit5: KEY.GORE, Digit6: KEY.GLASS, Digit7: KEY.LIGHT,
+    Tab: KEY.MENU, KeyM: KEY.MUTE, KeyT: KEY.SLOW,
+    ShiftLeft: KEY.PRECISE, ShiftRight: KEY.PRECISE,
+  };
+
+  const STEP_S = 1 / 60;
+  const MAX_CATCH_UP = 4;
+  const SOUND_AHEAD_FRAMES = 3072;
+  const AUDIO_CHUNK_MAX = 2048;
+
+  const canvas = document.getElementById("screen");
+  const overlay = document.getElementById("overlay");
+  const statusEl = document.getElementById("status");
+  const soundHint = document.getElementById("sound-hint");
+  const fsBtn = document.getElementById("fs-btn");
+
+  let held = 0;
+  let tapped = 0;
+
+  // WebGL2 renderer matching native/host_mac.m (sharp pixels + bloom + CRT + hurt flash).
+  function createRenderer(w, h) {
+    const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, preserveDrawingBuffer: false });
+    if (!gl) {
+      const ctx = canvas.getContext("2d");
+      canvas.width = w;
+      canvas.height = h;
+      const img = ctx.createImageData(w, h);
+      return {
+        draw(pxU8) {
+          const dst = img.data;
+          for (let i = 0; i < pxU8.length; i += 4) {
+            dst[i] = pxU8[i + 2];
+            dst[i + 1] = pxU8[i + 1];
+            dst[i + 2] = pxU8[i];
+            dst[i + 3] = 255;
+          }
+          ctx.putImageData(img, 0, 0);
+        },
+      };
+    }
+
+    const vsSrc = `#version 300 es
+      out vec2 v_uv;
+      uniform vec2 u_scale;
+      void main() {
+        vec2 q = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+        gl_Position = vec4((q * 2.0 - 1.0) * u_scale, 0.0, 1.0);
+        v_uv = vec2(q.x, 1.0 - q.y);
+      }
+    `;
+    const fsSrc = `#version 300 es
+      precision highp float;
+      in vec2 v_uv;
+      out vec4 frag;
+      uniform sampler2D u_tex;
+      uniform vec2 u_src;
+      uniform float u_crt;
+      uniform float u_hurt;
+      vec3 sampleRgb(vec2 uv) {
+        // Blood stores 0xAARRGGBB little-endian = [B, G, R, A] in memory.
+        return texture(u_tex, uv).bgr;
+      }
+      void main() {
+        if (any(lessThan(v_uv, vec2(0.0))) || any(greaterThan(v_uv, vec2(1.0)))) {
+          frag = vec4(0.0, 0.0, 0.0, 1.0);
+          return;
+        }
+        vec2 px = v_uv * u_src;
+        vec2 fw = max(fwidth(px), vec2(1e-4));
+        vec2 f = fract(px);
+        vec2 uv = (floor(px) + clamp(f / fw, 0.0, 0.5) + clamp((f - 1.0) / fw + 0.5, 0.0, 0.5)) / u_src;
+        vec3 c = sampleRgb(uv);
+        vec3 b = vec3(0.0);
+        float n = 0.0;
+        for (int y = -2; y <= 2; y++) {
+          for (int x = -2; x <= 2; x++) {
+            float g = exp(-float(x * x + y * y) * 0.3);
+            vec3 k = sampleRgb(v_uv + vec2(float(x), float(y)) * 3.0 / u_src);
+            b += max(k - 0.52, 0.0) * g;
+            n += g;
+          }
+        }
+        c += b / n * 1.05;
+        vec2 d = v_uv - 0.5;
+        float edge = dot(d, d);
+        if (u_crt > 0.5) {
+          vec3 a = sampleRgb(uv + d * edge * 0.012);
+          c.r = mix(c.r, max(c.r, a.r), 0.6);
+          c *= 0.90 + 0.14 * sin(fract(px.y * 0.5) * 3.14159265);
+          c *= 1.0 - edge * 0.55;
+        }
+        c = mix(c, vec3(c.r + 0.35, c.g * 0.3, c.b * 0.3), clamp(u_hurt * edge * 2.4, 0.0, 1.0));
+        frag = vec4(c, 1.0);
+      }
+    `;
+
+    function compile(type, src) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      return s;
+    }
+
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    gl.useProgram(prog);
+
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
+    const uScale = gl.getUniformLocation(prog, "u_scale");
+    const uSrc = gl.getUniformLocation(prog, "u_src");
+    const uCrt = gl.getUniformLocation(prog, "u_crt");
+    const uHurt = gl.getUniformLocation(prog, "u_hurt");
+    gl.uniform1i(gl.getUniformLocation(prog, "u_tex"), 0);
+    gl.uniform2f(uSrc, w, h);
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+
+    let lastW = 0, lastH = 0;
+    return {
+      draw(pxU8, crt, hurt) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const cw = Math.max(1, Math.floor(window.innerWidth * dpr));
+        const ch = Math.max(1, Math.floor(window.innerHeight * dpr));
+        if (cw !== lastW || ch !== lastH) {
+          canvas.width = cw;
+          canvas.height = ch;
+          lastW = cw;
+          lastH = ch;
+          gl.viewport(0, 0, cw, ch);
+        }
+        const win = cw / ch;
+        const src = w / h;
+        const sx = win > src ? src / win : 1.0;
+        const sy = win > src ? 1.0 : win / src;
+        gl.uniform2f(uScale, sx, sy);
+        gl.uniform1f(uCrt, crt ? 1.0 : 0.0);
+        gl.uniform1f(uHurt, hurt);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pxU8);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      },
+    };
+  }
+
+  // Inline AudioWorklet ring buffer for glitch-free stereo audio.
+  const WORKLET_CODE = `
+    class BrAudio extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.cap = 16384;
+        this.ring = new Float32Array(this.cap * 2);
+        this.read = 0;
+        this.write = 0;
+        this.reported = 0;
+        this.port.onmessage = (e) => {
+          const src = e.data;
+          const frames = src.length >> 1;
+          const room = this.cap - (this.write - this.read);
+          const n = Math.min(frames, room);
+          for (let i = 0; i < n; i++) {
+            const k = ((this.write + i) & (this.cap - 1)) << 1;
+            this.ring[k] = src[i << 1];
+            this.ring[k + 1] = src[(i << 1) | 1];
+          }
+          this.write += n;
+        };
+      }
+      process(_inputs, outputs) {
+        const out = outputs[0];
+        const l = out[0], r = out[1];
+        const n = l.length;
+        const have = this.write - this.read;
+        const m = Math.min(n, have);
+        for (let i = 0; i < m; i++) {
+          const k = ((this.read + i) & (this.cap - 1)) << 1;
+          l[i] = this.ring[k];
+          r[i] = this.ring[k + 1];
+        }
+        for (let i = m; i < n; i++) { l[i] = 0; r[i] = 0; }
+        this.read += m;
+        this.reported += m;
+        if (this.reported >= 256) {
+          this.port.postMessage(this.reported);
+          this.reported = 0;
+        }
+        return true;
+      }
+    }
+    registerProcessor("br-audio", BrAudio);
+  `;
+
+  function createAudio(sampleRate) {
+    let ctx = null;
+    let node = null;
+    let ready = false;
+    let starting = false;
+    let queued = 0;
+
+    async function unlock() {
+      if (ready) {
+        if (ctx && ctx.state === "suspended") await ctx.resume();
+        soundHint.classList.add("hidden");
+        return;
+      }
+      if (starting) return;
+      starting = true;
+      try {
+        ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate });
+        const blob = new Blob([WORKLET_CODE], { type: "application/javascript" });
+        const url = URL.createObjectURL(blob);
+        await ctx.audioWorklet.addModule(url);
+        URL.revokeObjectURL(url);
+        node = new AudioWorkletNode(ctx, "br-audio", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+        node.port.onmessage = (e) => { queued = Math.max(0, queued - e.data); };
+        node.connect(ctx.destination);
+        if (ctx.state === "suspended") await ctx.resume();
+        ready = true;
+        soundHint.classList.add("hidden");
+      } catch (err) {
+        console.warn("Audio init failed:", err);
+        starting = false;
+      }
+    }
+
+    return {
+      unlock,
+      get ready() { return ready && ctx && ctx.state === "running"; },
+      get queued() { return queued; },
+      push(floatsCopy) {
+        if (!node) return;
+        queued += floatsCopy.length >> 1;
+        node.port.postMessage(floatsCopy, [floatsCopy.buffer]);
+      },
+    };
+  }
+
+  function padBits() {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    let b = 0;
+    for (const p of pads) {
+      if (!p || !p.connected) continue;
+      const ax = p.axes[0] || 0, ay = p.axes[1] || 0;
+      const btn = (i) => p.buttons[i] && p.buttons[i].pressed;
+      if (ax < -0.35 || btn(14)) b |= KEY.LEFT;
+      if (ax > 0.35 || btn(15)) b |= KEY.RIGHT;
+      if (ay < -0.35 || btn(12)) b |= KEY.UP;
+      if (ay > 0.35 || btn(13)) b |= KEY.DOWN;
+      if (btn(0) || btn(7)) b |= KEY.FIRE;
+      if (btn(1) || btn(2) || btn(6)) b |= KEY.NOVA;
+      if (btn(4) || btn(5)) b |= KEY.PRECISE;
+      if (btn(8)) b |= KEY.MENU;
+      if (btn(9)) b |= KEY.START | KEY.PAUSE;
+      break;
+    }
+    return b;
+  }
+
+  async function main() {
+    try {
+      const resp = await fetch("blood-run.wasm");
+      if (!resp.ok) throw new Error(`Failed to fetch blood-run.wasm (${resp.status})`);
+      statusEl.textContent = "Compiling WebAssembly…";
+      const bytes = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(bytes, {});
+      const e = instance.exports;
+      if (e.__wasm_call_ctors) e.__wasm_call_ctors();
+
+      const w = e.web_pixel_w() >>> 0;
+      const h = e.web_pixel_h() >>> 0;
+      const rate = e.web_sample_rate() >>> 0;
+
+      statusEl.textContent = "Baking art and sound effects…";
+      await new Promise((r) => setTimeout(r, 16));
+
+      const seed = (Date.now() ^ (Math.random() * 0xFFFFFFFF)) >>> 0;
+      const handle = e.web_init(seed);
+
+      // Restore saved best score and settings from localStorage.
+      let savedBest = BigInt(localStorage.getItem("bloodrun.best") || "0");
+      if (savedBest > 0n) e.web_set_best(handle, savedBest);
+
+      const savedSettings = localStorage.getItem("bloodrun.settings");
+      if (savedSettings) {
+        const enc = new TextEncoder().encode(savedSettings);
+        const ptr = e.blood_alloc(enc.length, 16) >>> 0;
+        new Uint8Array(e.memory.buffer, ptr, enc.length).set(enc);
+        e.web_apply_settings(handle, ptr, enc.length);
+        e.blood_free(ptr, enc.length);
+      }
+
+      const pxCount = w * h;
+      const pxPtr = e.blood_alloc(pxCount * 4, 16) >>> 0;
+      const audioPtr = e.blood_alloc(AUDIO_CHUNK_MAX * 2 * 4, 16) >>> 0;
+      const settingsCap = 1024;
+      const settingsPtr = e.blood_alloc(settingsCap, 16) >>> 0;
+
+      const renderer = createRenderer(w, h);
+      const audio = createAudio(rate);
+      const decoder = new TextDecoder();
+
+      function onKeyDown(ev) {
+        audio.unlock();
+        if (ev.metaKey || ev.ctrlKey) return;
+        const bit = CODE_TO_BIT[ev.code];
+        if (!bit) return;
+        ev.preventDefault();
+        if (!ev.repeat) tapped |= bit;
+        held |= bit;
+      }
+      function onKeyUp(ev) {
+        const bit = CODE_TO_BIT[ev.code];
+        if (!bit) return;
+        ev.preventDefault();
+        held &= ~bit;
+      }
+
+      window.addEventListener("keydown", onKeyDown, { passive: false });
+      window.addEventListener("keyup", onKeyUp, { passive: false });
+      window.addEventListener("blur", () => {
+        held = 0;
+        e.web_blur(handle);
+      });
+      canvas.addEventListener("pointerdown", () => { audio.unlock(); canvas.focus(); });
+      soundHint.addEventListener("click", () => { audio.unlock(); canvas.focus(); });
+      fsBtn.addEventListener("click", () => {
+        if (document.fullscreenElement) document.exitFullscreen();
+        else document.documentElement.requestFullscreen?.();
+        canvas.focus();
+      });
+
+      overlay.classList.add("hidden");
+      canvas.focus();
+
+      let last = performance.now();
+      let owed = 0;
+
+      function frame(now) {
+        const dt = Math.min((now - last) / 1000, STEP_S * MAX_CATCH_UP);
+        last = now;
+        owed += dt;
+        if (Math.abs(owed - STEP_S) < 0.002) owed = STEP_S;
+
+        let stepped = false;
+        while (owed >= STEP_S) {
+          const keys = (held | tapped | padBits()) >>> 0;
+          tapped = 0;
+          e.web_step(handle, keys);
+          owed -= STEP_S;
+          stepped = true;
+        }
+
+        if (stepped) {
+          const crt = e.web_render(handle, pxPtr, pxCount) >>> 0;
+          const hurt = e.web_hurt(handle);
+          // Re-create view every frame in case WASM memory grew.
+          const pxU8 = new Uint8Array(e.memory.buffer, pxPtr, pxCount * 4);
+          renderer.draw(pxU8, crt, hurt);
+
+          const best = e.web_get_best(handle);
+          if (best > savedBest) {
+            savedBest = best;
+            try { localStorage.setItem("bloodrun.best", best.toString()); } catch {}
+          }
+          const sLen = e.web_take_settings(handle, settingsPtr, settingsCap) >>> 0;
+          if (sLen > 0) {
+            const txt = decoder.decode(new Uint8Array(e.memory.buffer, settingsPtr, sLen));
+            try { localStorage.setItem("bloodrun.settings", txt); } catch {}
+          }
+        }
+
+        if (audio.ready && audio.queued < SOUND_AHEAD_FRAMES) {
+          const want = Math.min(SOUND_AHEAD_FRAMES - audio.queued, AUDIO_CHUNK_MAX);
+          const written = e.web_mix(handle, audioPtr, want * 2) >>> 0;
+          if (written > 0) {
+            const copy = new Float32Array(e.memory.buffer, audioPtr, written).slice();
+            audio.push(copy);
+          }
+        } else if (!audio.ready) {
+          e.web_clear_cues(handle);
+        }
+
+        requestAnimationFrame(frame);
+      }
+
+      requestAnimationFrame(frame);
+    } catch (err) {
+      statusEl.textContent = "Error: " + (err && err.message ? err.message : String(err));
+      console.error(err);
+    }
+  }
+
+  main();
+})();
+</script>
+</body>
+</html>

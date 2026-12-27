@@ -27,7 +27,6 @@ pub fn main() -> u8 {
         game.best = saved
         let kept_path = settings_path(std.sys.Env.var("HOME") ?? ".")
         game.feel = load_settings(kept_path)
-        if !mixer.load_recordings("assets/recordings.bin") { std.sys.Stdio.eprintln("Blood Run plays synthetic sounds only: assets/recordings.bin is not next to the program.") }
         let last = std.sys.Clock.now()
         let owed: f32 = 0.0
         let frames: u64 = 0

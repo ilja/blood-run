@@ -24,9 +24,8 @@ blood test --release
 
 ## Notes
 
-- Keep `assets/recordings.bin` next to the `blood-run` binary if you move it (optional; falls back to synthetic sounds without it).
+- All art, music, and sound effects are generated in code — `blood-run` is a single standalone binary with no external asset files.
 - Settings and high scores are stored in `~/Library/Application Support/Blood Run/`.
-- Sound credits are in `assets/CREDITS.md`.
 
 ## Controls
 

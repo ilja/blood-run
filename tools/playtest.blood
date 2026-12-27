@@ -62,7 +62,6 @@ pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
         let art = bloodrun.bake_art()
         let t1 = std.perf.now_ns()
         let mixer = bloodrun.Mixer.new()
-        assert mixer.load_recordings("assets/recordings.bin")
         let t2 = std.perf.now_ns()
         let screen = bloodrun.Screen.new()
         let c = bloodrun.Canvas.new(bloodrun.PIXEL_W, bloodrun.PIXEL_H)

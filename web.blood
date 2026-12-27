@@ -107,6 +107,14 @@ pub fn web_mix(handle: u64, mut out: [f32]) -> u32 {
     n.to_u32()
 }
 
+/// Clears pending sound cues while browser audio is still locked.
+@export("web_clear_cues")
+pub fn web_clear_cues(handle: u64) {
+    let app: WebApp = std.hot.box_take(handle)
+    app.game.cues.clear()
+    std.hot.box_put(handle, move app)
+}
+
 /// Returns the current best score (for persisting to localStorage).
 @export("web_get_best")
 pub fn web_get_best(handle: u64) -> u64 {
