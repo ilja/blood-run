@@ -109,6 +109,10 @@ pub const NOVA_DAMAGE: f32 = 420.0
 // Life and blood
 pub const LIFE_MAX: f32 = 100.0
 pub const BLOOD_MAX: f32 = 100.0
+/// How much harder the guns hit while the tank is full, and what is left in a full tank after a hit bursts it.
+/// Hold it for power, or spend it on a nova before you lose it.
+pub const FULL_TANK_GUNS: f32 = 1.4
+pub const BURST_KEEP: f32 = 0.5
 pub const BULLET_HURT: f32 = 16.0
 /// Life from each drop of living blood.
 pub const ORB_HEAL: f32 = 0.25

@@ -176,7 +176,7 @@ pub fn draw_low_hud(g: Game, art: Art, mut c: Canvas) {
     draw_io_pulse(g, mut c)
     draw_bar(mut c, 8, 276, 96, std.f32.max(s.life, 0.0) / LIFE_MAX, std.f32.max(s.shown_life, 0.0) / LIFE_MAX, 0xFF6A0A10, if s.life < 30.0 && (g.t * 6.0).to_u32() % 2 == 0 { 0xFFFFFFFF } else { 0xFFFF5040 })
     let full = s.blood >= BLOOD_MAX
-    let label = if full { "NOVA READY - X" } else { "BLOOD" }
+    let label = if full { "GUNS HOT - X NOVA" } else { "BLOOD" }
     c.text(label, 376 - text_width(label, 1), 266, 1, 0xFFFFE8D8, if full && (g.t * 5.0).to_u32() % 2 == 0 { 0xFFFFFFFF } else { 0xFFE04040 }, 256)
     draw_bar(mut c, 280, 276, 96, s.blood / BLOOD_MAX, 0.0, 0xFF3A0006, 0xFFC01020)
     for i in 0..LIVES { draw_bag(mut c, 116.0 + i.to_f32() * 11.0, 271.0, i < g.lives, g.t) }

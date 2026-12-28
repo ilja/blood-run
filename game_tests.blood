@@ -362,6 +362,49 @@ test "a bone shard goes through three foes and hurts each once" {
     assert g.foes[3].life == full
 }
 
+/// Damage of the first bolt fired with this much blood aboard.
+priv fn bolt_damage(blood: f32) -> f32 {
+    let (g, art) = playing()
+    g.ship.blood = blood
+    g.step(art, KEY_FIRE)
+    g.shots[0].damage
+}
+
+test "a full tank makes the guns hit harder, and one that is nearly full does not" {
+    let plain = bolt_damage(0.0)
+    assert bolt_damage(BLOOD_MAX - 1.0) == plain
+    assert bolt_damage(BLOOD_MAX) > plain * 1.2
+}
+
+test "a hit bursts a full tank and takes the nova with it, but a part-filled tank holds" {
+    let (g, art) = playing()
+    g.ship.blood = 80.0
+    assert hurt_ship(mut g, 10.0, "A TEST")
+    assert g.ship.blood == 80.0
+    // A hit that mercy turns away spills nothing
+    g.ship.blood = BLOOD_MAX
+    assert !hurt_ship(mut g, 10.0, "A TEST")
+    assert g.ship.blood == BLOOD_MAX
+    g.ship.mercy = 0.0
+    assert hurt_ship(mut g, 10.0, "A TEST")
+    assert g.ship.blood > 0.0 && g.ship.blood < NOVA_NEARLY
+}
+
+test "Nyx explains the full tank the first time it fills, and only then" {
+    let (g, art) = playing()
+    g.call_t = 0.0
+    let calls: u32 = 0
+    for _ in 0..2u32 {
+        g.ship.blood = BLOOD_MAX - 1.0
+        g.orbs.push(Orb { x: g.ship.x, y: g.ship.y, vx: 0.0, vy: 0.0, t: 1.0 })
+        g.step(art, 0)
+        assert g.ship.blood == BLOOD_MAX
+        calls += if g.call_t > 0.0 { 1 } else { 0 }
+        g.call_t = 0.0
+    }
+    assert calls == 1
+}
+
 test "a nova pressed a moment before the meter fills goes off when it does, once" {
     let (g, art) = playing()
     g.ship.blood = 99.0

@@ -66,9 +66,9 @@ pub const SHOT_BILE: u8 = 4
 pub const SHOT_WAVE: u8 = 5
 
 /// `pierce` is how many more foes it can go through; `been` holds the ids of those it already has.
-/// `weave` swings it from side to side. `rest` is the time until a saw or a wave can bite again.
+/// `hot` marks a bolt from a full tank. `weave` swings it from side to side. `rest` is the time until a saw or a wave can bite again.
 @derive(Copy)
-pub struct Shot { pub kind: u8, pub x: f32, pub y: f32, pub vx: f32, pub vy: f32, pub damage: f32, pub life: f32 = 2.0, pub pierce: u8 = 0, pub been: [u32; 2] = [0, 0], pub t: f32 = 0.0, pub weave: f32 = 0.0, pub rest: f32 = 0.0 }
+pub struct Shot { pub kind: u8, pub x: f32, pub y: f32, pub vx: f32, pub vy: f32, pub damage: f32, pub life: f32 = 2.0, pub pierce: u8 = 0, pub been: [u32; 2] = [0, 0], pub t: f32 = 0.0, pub weave: f32 = 0.0, pub rest: f32 = 0.0, pub hot: bool = false }
 
 /// A bolt of nerve lightning from one place to the next.
 @derive(Copy)
@@ -168,6 +168,8 @@ pub struct Game {
     /// Which briefing card is up, and whether the briefing has been seen.
     pub card: u32
     briefed: bool
+    /// Whether Nyx has explained what a full tank does.
+    pub full_told: bool
     /// The radio call on screen.
     pub call: str
     pub call_t: f32
@@ -222,7 +224,7 @@ pub fn Game.new(seed: u32) -> Game {
         ship: Ship {}, organs: Organs {}, grown: [], ship_changed: true, lives: LIVES
         score: 0, shown_score: 0.0, kills: 0, chain: 0, chain_t: 0.0, orb_streak: 0, orb_t: 0.0
         shots: [], foe_shots: [], foes: [], bits: [], gibs: [], orbs: [], drops: [], rings: [], flashes: []
-        tentacles: [Tentacle {}; 4], blood: [], lens: Lens.new(), card: 0, briefed: false, call: "", call_t: 0.0, cues: [], terrain: Terrain.new()
+        tentacles: [Tentacle {}; 4], blood: [], lens: Lens.new(), card: 0, briefed: false, full_told: false, call: "", call_t: 0.0, cues: [], terrain: Terrain.new()
         feel: FeelSwitches {}, settings_open: false, menu_row: 0, menu_hold: 0, settings_dirty: false, shake: 0.0, hit_stop: 0.0, slow_t: 0.0, banner: "", banner_low: "", banner_t: 0.0
         boss_seen: false, boss_dead_t: 0.0, aim_wait: 0.0, pair_id: 1, foe_id: 0, gaze: Gaze {}, rig: Rig {}, loose: [], popups: [], arcs: [], bombs: [], bomb_wait: 0.0, bomb_rest: 0.0, plumes: [], fallen: .None, firework_wait: 0.0, stage_kills: 0, stage_best: 0, stage_bonus: 0, killer: "", rng: Rng { state: seed }, best: 0, new_best: false
         keys_before: 0, last_keys: 0, descent_from: 0.0
@@ -621,15 +623,17 @@ priv fn step_ship(mut g: Game, keys: u32, dt: f32) {
         s.muzzle = 0.034
         let n = g.organs.count()
         let speed: f32 = -520.0
+        let hot = s.blood >= BLOOD_MAX
+        let power = if hot { GUN_DAMAGE * FULL_TANK_GUNS } else { GUN_DAMAGE }
         for side in 0..2u32 {
             let d: f32 = if side == 0 { -1.0 } else { 1.0 }
             let gun = d * 17.0 * BODY
             // From plasma to a violet helix to lances of blood to hellfire
             let weave: f32 = if n >= HELIX_AT && n < LANCES_AT { d } else { 0.0 }
-            g.shots.push(Shot { kind: SHOT_BOLT, x: s.x + gun, y: s.y - 10.0 * BODY, vx: 0.0, vy: speed, damage: GUN_DAMAGE, weave })
-            if n >= SECOND_GUNS_AT { g.shots.push(Shot { kind: SHOT_BOLT, x: s.x + gun * 0.4, y: s.y - 18.0 * BODY, vx: 0.0, vy: speed, damage: GUN_DAMAGE * 0.7, weave: - weave }) }
-            if n >= THIRD_GUNS_AT { g.shots.push(Shot { kind: SHOT_BOLT, x: s.x + gun * 1.2, y: s.y - 6.0 * BODY, vx: d * 68.0, vy: speed, damage: GUN_DAMAGE * 0.7 }) }
-            if n >= HELLFIRE_AT { g.shots.push(Shot { kind: SHOT_BOLT, x: s.x + gun * 1.4, y: s.y - 2.0, vx: d * 170.0, vy: speed * 0.94, damage: GUN_DAMAGE * 0.6 }) }
+            g.shots.push(Shot { kind: SHOT_BOLT, x: s.x + gun, y: s.y - 10.0 * BODY, vx: 0.0, vy: speed, damage: power, weave, hot })
+            if n >= SECOND_GUNS_AT { g.shots.push(Shot { kind: SHOT_BOLT, x: s.x + gun * 0.4, y: s.y - 18.0 * BODY, vx: 0.0, vy: speed, damage: power * 0.7, weave: - weave, hot }) }
+            if n >= THIRD_GUNS_AT { g.shots.push(Shot { kind: SHOT_BOLT, x: s.x + gun * 1.2, y: s.y - 6.0 * BODY, vx: d * 68.0, vy: speed, damage: power * 0.7, hot }) }
+            if n >= HELLFIRE_AT { g.shots.push(Shot { kind: SHOT_BOLT, x: s.x + gun * 1.4, y: s.y - 2.0, vx: d * 170.0, vy: speed * 0.94, damage: power * 0.6, hot }) }
         }
         play_at(mut g, if n >= 4 { CLIP_BLOOD_SHOT } else { CLIP_SHOT }, s.x, 0.34, 0.07)
     }
@@ -1069,6 +1073,7 @@ pub fn hurt_ship(mut g: Game, amount: f32, by: str) -> bool {
     g.ship.drain_wait = 0.4
     g.ship.mercy = MERCY_S
     g.ship.hurt = 1.0
+    if g.ship.blood >= BLOOD_MAX { burst_tank(mut g) }
     jolt(mut g, 0.45)
     freeze(mut g, HIT_STOP_BIG_S * 0.7)
     play_at(mut g, CLIP_HURT, g.ship.x, 0.9, 0.05)
@@ -1086,6 +1091,13 @@ pub fn hurt_ship(mut g: Game, amount: f32, by: str) -> bool {
         die(mut g)
     }
     true
+}
+
+/// The price of holding a full tank: half of it is gone, and the nova with it.
+priv fn burst_tank(mut g: Game) {
+    g.ship.blood = BLOOD_MAX * BURST_KEEP
+    for i in 0..40u32 { splash(mut g, g.ship.x, g.ship.y, i.to_f32() * 0.157, 240.0, 0.3) }
+    play_at(mut g, CLIP_SPLAT, g.ship.x, 1.0, 0.05)
 }
 
 priv fn die(mut g: Game) {
@@ -1188,7 +1200,13 @@ priv fn step_pickups(mut g: Game, dt: f32) {
         if alive && d < PICKUP_RADIUS_PX && o.t > 0.12 {
             let was = g.ship.blood
             g.ship.blood = std.f32.min(was + 1.7, BLOOD_MAX)
-            if was < BLOOD_MAX && g.ship.blood >= BLOOD_MAX { g.cues.push(Cue { clip: CLIP_READY, gain: 0.8 }) }
+            if was < BLOOD_MAX && g.ship.blood >= BLOOD_MAX {
+                g.cues.push(Cue { clip: CLIP_READY, gain: 0.8 })
+                if !g.full_told {
+                    g.full_told = true
+                    radio(mut g, "FULL TANK, HOTTER GUNS. ONE HIT BURSTS IT. HOLD ON, OR LET IT OUT WITH X.")
+                }
+            }
             g.ship.life = std.f32.min(g.ship.life + ORB_HEAL, LIFE_MAX)
             g.score += 5
             // Each orb in a streak sounds one step higher on a minor scale

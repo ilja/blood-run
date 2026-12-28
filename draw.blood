@@ -289,6 +289,7 @@ priv fn draw_core(g: Game, mut c: Canvas, ox: f32, oy: f32) {
 priv fn draw_shot(g: Game, mut c: Canvas, s: Shot, ox: f32, oy: f32) {
     let x = s.x + ox
     let y = s.y + oy
+    if s.hot { c.glow(x, y + 2.0, 12.0, 0xFFFF3018, 1.1) }
     match s.kind {
         0 => {
             let n = g.organs.count()
