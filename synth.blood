@@ -11,25 +11,16 @@ pub fn soft_clip(x: f32) -> f32 {
 }
 
 @derive(Copy)
-priv struct Voice { clip: u32, index: u64, at: f32, rate: f32, left: f32, right: f32, own: bool, fade: f32 = 1.0, leaving: bool = false }
+priv struct Voice { clip: u32, index: u64, at: f32, rate: f32, left: f32, right: f32, fade: f32 = 1.0, leaving: bool = false }
 
 /// How many copies of one clip may sound at once. The long ones pile up into mud sooner.
 priv fn copies_of(clip: u32) -> u32 { match clip { 7 => 4, 13 | 17 | 20 | 23 => 2, _ => 5 } }
 
-/// Effects sag to this pitch while time is slowed.
-priv const SLOW_PITCH: f32 = 0.68
-
 pub struct Mixer {
-    /// clip * TAKES + take, followed by the original and themed sets.
+    /// One of each clip, followed by the themed ones.
     clips: Vec<Pressed>
-    /// The take each clip played last.
-    last_take: Vec<u32>
-    /// Where the original sounds start in `clips`.
-    arcade: u64
     /// Where the themed ones start: ten for each world.
     themes: u64
-    room: Room
-    air: Air
     limit: Limiter
     music: MusicEngine
     music_frac: f64
@@ -45,18 +36,13 @@ pub struct Mixer {
     /// Where fury is heading. It only changes on the first beat of a bar, so layers enter in time.
     fury_to: f32
     duck: f32
-    /// The pace of the effects: 1, or lower in slow motion.
-    pace: f32
     out: Vec<f32>
 }
 
 priv const MUSIC_STEP: f64 = 0.6666666666666666
 
 pub fn Mixer.new() -> Mixer needs { std.tasks.Tasks } {
-    let takes: Vec<u32> = []
-    for n in 0..CLIPS * TAKES { takes.push(n) }
-    let clips = std.tasks.par_map(takes, { n => render_clip(n / TAKES, n % TAKES) })
-    let arcade = clips.len()
+    let clips: Vec<Pressed> = []
     for n in 0..CLIPS { clips.push(render_arcade(n)) }
     let themes = clips.len()
     let jobs: Vec<u32> = []
@@ -65,20 +51,16 @@ pub fn Mixer.new() -> Mixer needs { std.tasks.Tasks } {
     // Only the opening title score is composed at startup; every other song is composed on demand and synthesized live
     let music = MusicEngine.new(compose(SONG_NOIR))
     Mixer {
-        clips: move clips, last_take: Vec.filled(CLIPS.to_u64(), 0), arcade, themes
-        room: Room.new(), air: Air.new(), limit: Limiter.new(), music: move music
+        clips: move clips, themes
+        limit: Limiter.new(), music: move music
         music_frac: 0.0, music_prev_l: 0.0, music_prev_r: 0.0, music_curr_l: 0.0, music_curr_r: 0.0, music_slow: 1.0
-        voices: [], song: SONG_NOIR, calm: 0.0, fury: 0.0, fury_to: 0.0, duck: 0.0, pace: 1.0, out: []
+        voices: [], song: SONG_NOIR, calm: 0.0, fury: 0.0, fury_to: 0.0, duck: 0.0, out: []
     }
 }
 
 /// A volume step as a gain: 0 is silence and `full` leaves the sound as it is. It follows the ear, so each step
 /// seems the same size.
 pub fn volume(step: u32, full: u32) -> f32 { std.f32.pow(step.to_f32() / full.to_f32(), 1.7) }
-
-/// Where the takes of a clip are in `Mixer.clips`.
-@derive(Copy)
-priv struct Takes { first: u64, count: u32 }
 
 /// How many copies of a clip are sounding and not on their way out.
 pub fn Mixer.sounding(m: Mixer, clip: u32) -> u32 {
@@ -118,34 +100,6 @@ priv fn sample_at(p: Pressed, i: u64, side: u64, q: f32) -> f32 {
     (b + 0.5 * q * (c - a + q * (2.0 * a - 5.0 * b + 4.0 * c - d + q * (3.0 * (b - c) + d - a)))) / 32000.0
 }
 
-/// A small hard room for the effects: four delays that feed each other, dull on every pass.
-priv struct Room { lines: Vec<Vec<f32>>, at: [u64; 4], dull: [f32; 4], low: f32 }
-
-priv const ROOM_SIZES: [u64; 4] = [1117, 1523, 1979, 2477]
-
-priv fn Room.new() -> Room {
-    let lines: Vec<Vec<f32>> = []
-    for n in ROOM_SIZES { lines.push(Vec.filled(n, 0.0)) }
-    Room { lines: move lines, at: [0, 0, 0, 0], dull: [0.0, 0.0, 0.0, 0.0], low: 0.0 }
-}
-
-priv fn Room.pass(mut m: Room, l: f32, r: f32, wet: f32, long: f32) -> (f32, f32) {
-    let x = (l + r) * 0.5
-    // The rumble stays dry, or the room booms
-    m.low += (x - m.low) * 0.025
-    let sum: f32 = 0.0
-    for v in 0..4u64 {
-        m.dull[v] = m.dull[v] + (m.lines[v][m.at[v]] - m.dull[v]) * 0.42
-        sum += m.dull[v]
-    }
-    let out = ((m.dull[0] - m.dull[2]) * wet, (m.dull[1] - m.dull[3]) * wet)
-    for v in 0..4u64 {
-        m.lines[v][m.at[v]] = x - m.low + (m.dull[v] - sum * 0.5) * long
-        m.at[v] = if m.at[v] + 1 == ROOM_SIZES[v] { 0 } else { m.at[v] + 1 }
-    }
-    out
-}
-
 /// Holds the mix under full scale by turning it down, not by bending it. It hears a peak two milliseconds
 /// before it plays it.
 priv struct Limiter { ring: Vec<f32>, at: u64, peak: f32, gain: f32 }
@@ -169,11 +123,6 @@ priv fn Limiter.pass(mut m: Limiter, l: f32, r: f32) -> (f32, f32) {
 
 /// Starts the sounds the game asked for, then mixes `frames` stereo frames into the returned buffer.
 pub fn Mixer.mix(mut m: Mixer, mut g: Game, frames: u64) -> [f32] from { m } {
-    // The original sounds had no room and no world around them
-    let dry = is_lofi(g.feel.sounds)
-    let in_place = !dry && g.feel.places && !(g.mode is .Title) && !(g.mode is .Briefing) && !(g.mode is .Victory)
-    let place = if in_place { place_of(g.stage) } else { Place {} }
-    let air = air_settings(place)
     for c in g.cues {
         // A sound can stack only a few times, or a crowd turns to mush. The oldest makes way: the newest is the
         // one you are looking at
@@ -197,23 +146,13 @@ pub fn Mixer.mix(mut m: Mixer, mut g: Game, frames: u64) -> [f32] from { m } {
         }
         if m.voices.len() < 48 {
             let gain = c.gain * 0.62
-            // Never the same take twice running
-            let set = g.feel.sounds
-            let slot: Option<u64> = if set == SOUNDS_WORLDS { theme_slot(c.clip) } else { .None }
-            let takes = if slot is .Some(n) { Takes { first: m.themes + std.num.min(g.stage, WORLDS - 1).to_u64() * THEMED.len() + n, count: 1 } } else if dry { Takes { first: m.arcade + c.clip.to_u64(), count: 1 } } else { Takes { first: (c.clip * TAKES).to_u64(), count: TAKES } }
-            let take = (m.last_take[c.clip.to_u64()] + 1) % takes.count
-            m.last_take[c.clip.to_u64()] = take
-            let index = takes.first + take.to_u64()
-            // Your gun sounds the same everywhere. What is tuned to the music keeps its pitch
-            let own = c.clip == CLIP_SHOT || c.clip == CLIP_BLOOD_SHOT
-            let tuned = own || c.clip == CLIP_ORB || c.clip == CLIP_GROW || c.clip == CLIP_READY || c.clip == CLIP_WARN
-            // The original large explosion is the small one, slowed
-            let pitch = if dry && c.clip == CLIP_BLAST { c.pitch * 0.726 } else if tuned || !in_place { c.pitch } else { c.pitch * place.pitch }
-            m.voices.push(Voice { clip: c.clip, index, own, at: 0.0, rate: pitch * SFX_RATE / SPEAKER_RATE.to_f32(), left: gain * std.f32.min(1.0 - c.pan * 0.7, 1.0), right: gain * std.f32.min(1.0 + c.pan * 0.7, 1.0) })
+            let index = if theme_slot(c.clip) is .Some(n) { m.themes + std.num.min(g.stage, WORLDS - 1).to_u64() * THEMED.len() + n } else { c.clip.to_u64() }
+            // The large explosion is the small one, slowed
+            let pitch = if c.clip == CLIP_BLAST { c.pitch * 0.726 } else { c.pitch }
+            m.voices.push(Voice { clip: c.clip, index, at: 0.0, rate: pitch, left: gain * std.f32.min(1.0 - c.pan * 0.7, 1.0), right: gain * std.f32.min(1.0 + c.pan * 0.7, 1.0) })
         }
         // The music makes way for an explosion, so the blow lands in a gap instead of on a wall
-        let push = if dry { if c.gain >= 1.0 { 1.0 } else { 0.0 } } else if c.clip == CLIP_BLAST || c.clip == CLIP_NOVA { c.gain * 1.3 } else if c.clip == CLIP_BOOM { c.gain * 0.9 } else if c.gain >= 1.0 { 1.0 } else { 0.0 }
-        m.duck = std.f32.max(m.duck, std.f32.min(push, 1.0))
+        if c.gain >= 1.0 { m.duck = 1.0 }
         // Big impacts and organ pickups trigger live musical fills and accents
         if c.clip == CLIP_NOVA || c.clip == CLIP_BLAST {
             m.music.on_impact(true)
@@ -255,10 +194,8 @@ pub fn Mixer.mix(mut m: Mixer, mut g: Game, frames: u64) -> [f32] from { m } {
         boss_rage: if playing { boss_rage } else { 0.0 }
         major: m.song == SONG_VICTORY
     }
-    let pace_to: f32 = if !dry && (g.slow_t > 0.0 || g.feel.slow) { SLOW_PITCH } else { 1.0 }
     let music_slow_to: f32 = 1.0 - slow_on * 0.28
     let loud = if g.feel.mute { 0.0 } else { 0.95 * volume(g.feel.overall, 10) }
-    let dip: f32 = if dry { 0.4 } else { 0.5 }
     let music = volume(g.feel.music, 8)
     let effects = volume(g.feel.effects, 8)
     m.out.clear()
@@ -267,7 +204,6 @@ pub fn Mixer.mix(mut m: Mixer, mut g: Game, frames: u64) -> [f32] from { m } {
         m.calm += (calm_to - m.calm) * 0.00008
         m.fury += (m.fury_to - m.fury) * 0.00012
         m.duck *= 0.99993
-        m.pace += (pace_to - m.pace) * 0.0003
         m.music_slow += (music_slow_to - m.music_slow) * 0.0003
         m.music_frac += MUSIC_STEP * m.music_slow.to_f64()
         while m.music_frac >= 1.0 {
@@ -282,14 +218,12 @@ pub fn Mixer.mix(mut m: Mixer, mut g: Game, frames: u64) -> [f32] from { m } {
         let frac = m.music_frac.to_f32()
         let l = m.music_prev_l * (1.0 - frac) + m.music_curr_l * frac
         let r = m.music_prev_r * (1.0 - frac) + m.music_curr_r * frac
-        // At most 6 dB, and back within half a second or so
-        let room = 1.0 - m.duck * dip
-        l *= room * music
-        r *= room * music
+        // At most 4.4 dB, and back within half a second or so
+        let dip = 1.0 - m.duck * 0.4
+        l *= dip * music
+        r *= dip * music
         let el: f32 = 0.0
         let er: f32 = 0.0
-        let gl: f32 = 0.0
-        let gr: f32 = 0.0
         for v in mut m.voices {
             let clip: view Pressed = m.clips[v.index]
             let i = v.at.to_u64()
@@ -299,26 +233,14 @@ pub fn Mixer.mix(mut m: Mixer, mut g: Game, frames: u64) -> [f32] from { m } {
                 if v.leaving { v.fade = std.f32.max(v.fade - 0.00035, 0.0) }
                 let vl = sample_at(clip, i, 0, q) * v.left * v.fade
                 let vr = sample_at(clip, i, 1, q) * v.right * v.fade
-                if v.own {
-                    gl += vl
-                    gr += vr
-                } else {
-                    el += vl
-                    er += vr
-                }
-                v.at += v.rate * m.pace
+                el += vl
+                er += vr
+                v.at += v.rate
             }
         }
-        // The effects share one room. The music has its own
-        if in_place {
-            let (al, ar) = m.air.pass(air, el, er)
-            el = al
-            er = ar
-        }
-        el = (el + gl) * effects
-        er = (er + gr) * effects
-        let (wl, wr) = if dry { (0.0f32, 0.0f32) } else { m.room.pass(el, er, place.wet, place.long) }
-        let (ol, or) = m.limit.pass(l + el + wl, r + er + wr)
+        el *= effects
+        er *= effects
+        let (ol, or) = m.limit.pass(l + el, r + er)
         m.out.push(ol * loud)
         m.out.push(or * loud)
     }

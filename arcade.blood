@@ -1,5 +1,5 @@
-/// The first sounds of the game, kept as they were: one tone that slides, some noise, some growl, made at half
-/// rate in mono. Rough on purpose. The settings call this set ORIGINAL.
+/// The sound effects, made from scratch at startup: one tone that slides, some noise, some growl, made at half
+/// rate in mono. Rough on purpose.
 namespace bloodrun
 
 /// One sound: a tone sliding from `f0` to `f1` hertz, with noise, growl and drive.

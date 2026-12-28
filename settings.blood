@@ -8,14 +8,6 @@ pub const SETTINGS: [str; 11] = ["BACK", "OVERALL VOLUME", "MUSIC", "EFFECTS", "
 pub fn is_volume(row: u32) -> bool { row >= 1 && row <= 3 }
 priv const GLASS_ROW: u32 = 9
 
-/// The sets of sounds. The game always plays the lo-fi worlds; the others are there to compare against.
-pub const SOUNDS_ORIGINAL: u32 = 0
-pub const SOUNDS_GENERATED: u32 = 1
-/// The original recipe with a theme for each world.
-pub const SOUNDS_WORLDS: u32 = 2
-/// Rough sounds play as they always did: no room, no echo.
-pub fn is_lofi(sounds: u32) -> bool { sounds == SOUNDS_ORIGINAL || sounds == SOUNDS_WORLDS }
-
 /// Names in the file, in the order of `SETTINGS`. Old files keep working when rows are added or removed.
 priv const KEPT: [str; 11] = ["", "overall", "music", "effects", "shake", "flash", "hit_stop", "scanlines", "gore", "glass", "light"]
 

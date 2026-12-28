@@ -878,7 +878,7 @@ priv fn kill_foe(mut g: Game, f: Foe) {
     }
     if boss { freeze(mut g, HIT_STOP_BOSS_S) } else if big { freeze(mut g, HIT_STOP_BIG_S) } else { freeze(mut g, HIT_STOP_SMALL_S) }
     if big { splatter_glass(mut g, 4.0 + g.gore() * 8.0) }
-    play_at(mut g, if spec.metal { CLIP_BOOM } else { CLIP_SPLAT }, f.x, if big { 1.0 } else if spec.metal && !is_lofi(g.feel.sounds) { 0.8 } else { 0.55 }, 0.12)
+    play_at(mut g, if spec.metal { CLIP_BOOM } else { CLIP_SPLAT }, f.x, if big { 1.0 } else { 0.55 }, 0.12)
     match f.kind {
         3 | 11 => drop_organs(mut g, f.x, f.y)
         // A walker's reactor goes last

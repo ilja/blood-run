@@ -173,10 +173,6 @@ pub struct FeelSwitches {
     pub overall: u32 = 10
     pub music: u32 = 8
     pub effects: u32 = 8
-    /// Which sounds play: SOUNDS_ORIGINAL, SOUNDS_GENERATED or SOUNDS_WORLDS.
-    pub sounds: u32 = 2
-    /// Each world has its own acoustics.
-    pub places: bool = true
     pub shake: bool = true
     pub flash: bool = true
     pub hit_stop: bool = true
