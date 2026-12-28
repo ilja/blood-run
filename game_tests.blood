@@ -1330,8 +1330,10 @@ test "every set of sounds plays, and each world sounds different" {
 test "the game opens with the lo-fi worlds, and the original sounds are still the ones it was first made with" {
     let f = FeelSwitches {}
     assert f.sounds == SOUNDS_WORLDS && parse_settings("overall 4\nmusic 6").sounds == SOUNDS_WORLDS
-    // Whoever chose another set keeps it
-    assert parse_settings("sounds 0").sounds == SOUNDS_ORIGINAL
+    // The sounds are no longer a choice: one kept in an old file is ignored, and none is written
+    let old = parse_settings("sounds 0\nplaces 0\nmusic 6")
+    assert old.sounds == SOUNDS_WORLDS && old.places && old.music == 6
+    assert !settings_text(old).contains("sounds") && !settings_text(old).contains("places")
     // The gun of the original set and the gun of the others are the same recipe
     let a = render_arcade(CLIP_SHOT)
     let b = render_clip(CLIP_SHOT, 0)
