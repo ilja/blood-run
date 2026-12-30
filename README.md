@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  A vertical shooter written in pure <a href="https://github.com/anomalyco/blood">Blood</a> — all art, music, and sound effects are generated in code.
+  A vertical shooter written in pure Blood (<a href="https://blood-lang.org">blood-lang.org</a>). All art, music, and sound effects are generated in code.
 </p>
 
 <p align="center">
